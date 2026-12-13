@@ -14,6 +14,12 @@ npm run dev        # then open the printed URL
 npm run build      # static site in dist/
 ```
 
+### Play online (GitHub Pages)
+
+The workflow in `.github/workflows/pages.yml` builds the site and publishes it on every push to `main`.
+One-time setup: in the repository open **Settings → Pages** and set **Source** to **GitHub Actions**.
+The world is then served at `https://kayr7.github.io/places/`.
+
 | Key | Action |
 | --- | --- |
 | `W A S D` / arrows | walk |
