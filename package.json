@@ -1,9 +1,9 @@
 {
-  "name": "weil-der-stadt-voxel",
+  "name": "places",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Open-world voxel simulation of Weil der Stadt built from OpenStreetMap data and real elevation",
+  "description": "Walkable 3D open world of Weil der Stadt built from OpenStreetMap data and real elevation",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

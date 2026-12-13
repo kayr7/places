@@ -1,6 +1,6 @@
 """Download OpenStreetMap-derived map layers for the bbox from Overture Maps (public S3 bucket).
 
-Usage: python3 tools/fetch_overture.py            # fetches every layer into tools/cache/raw
+Usage: python3 tools/fetch_overture.py            # fetches every layer into tools/cache/<map>/raw
 Requires: pip install pyarrow shapely
 """
 import sys, os, json, time

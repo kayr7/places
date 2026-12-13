@@ -1,9 +1,9 @@
 """Turn the cached Overture/OSM layers + elevation tiles into the compact files the game loads:
 
-  public/data/world.json   vector features in local metres (x east, z south, origin NW corner)
-  public/data/height.bin   Uint16 elevation grid (decimetres above meta.minElevation)
+  public/data/<map>/world.json   vector features in local metres (x east, z south, origin NW corner)
+  public/data/<map>/height.bin   Uint16 elevation grid (decimetres above meta.minElevation)
 
-Usage: python3 tools/build_world.py
+Usage: [MAP=<id>] python3 tools/build_world.py   (maps are defined in tools/config.py)
 Requires: pip install shapely numpy pillow
 """
 import json, math, os, glob, hashlib
@@ -127,7 +127,7 @@ def make_buildings():
     # town centre = town hall; everything close to it is treated as "old town"
     centre = None
     for f in feats:
-        if (name_of(f['properties']) or '').startswith('Rathaus'):
+        if (name_of(f['properties']) or '').startswith(CENTRE_NAME):
             c = local(shape(f['geometry'])).centroid; centre = (c.x, c.y)
     if centre is None: centre = (SIZE_X / 2, SIZE_Z / 2)
 
@@ -380,7 +380,7 @@ if __name__ == '__main__':
     q = np.clip(np.round((HEIGHT - MIN_ELEV) * 10), 0, 65535).astype('<u2')
     q.tofile(os.path.join(OUT, 'height.bin'))
     world = {
-        'meta': {'name': 'Weil der Stadt', 'bbox': [WEST, SOUTH, EAST, NORTH], 'sizeX': r1(SIZE_X), 'sizeZ': r1(SIZE_Z),
+        'meta': {'id': MAP, 'name': NAME, 'bbox': [WEST, SOUTH, EAST, NORTH], 'sizeX': r1(SIZE_X), 'sizeZ': r1(SIZE_Z),
                  'minElevation': MIN_ELEV, 'hgrid': {'w': GW, 'h': GH, 'cell': HCELL},
                  'centre': [r1(centre[0]), r1(centre[1])],
                  'attribution': '© OpenStreetMap contributors (ODbL) via Overture Maps Foundation; '
@@ -390,6 +390,12 @@ if __name__ == '__main__':
     }
     path = os.path.join(OUT, 'world.json')
     json.dump(world, open(path, 'w'), separators=(',', ':'), ensure_ascii=False)
+    # register the map in the manifest the app reads its map list from
+    mpath = os.path.join(PUBLIC, 'maps.json')
+    man = json.load(open(mpath)) if os.path.exists(mpath) else {'default': DEFAULT_MAP, 'maps': []}
+    man['maps'] = [m for m in man['maps'] if m['id'] != MAP] + [{'id': MAP, 'name': NAME, 'path': 'data/' + MAP}]
+    man['maps'].sort(key=lambda m: m['name'])
+    json.dump(man, open(mpath, 'w'), indent=2, ensure_ascii=False)
     print({k: (len(v) if isinstance(v, list) else '') for k, v in world.items()})
     print('world.json %.2f MB, height grid %dx%d, elevation %.0f..%.0f m, size %.0f x %.0f m' % (
         os.path.getsize(path) / 1e6, GW, GH, HEIGHT.min(), HEIGHT.max(), SIZE_X, SIZE_Z))
