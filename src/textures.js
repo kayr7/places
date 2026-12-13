@@ -193,7 +193,7 @@ function timberBase(ctx, seed, withWindow) {
 }
 function ashlar(ctx, seed) {
   bond(ctx, seed, { rows: 6, cols: 3, joint: [120, 104, 86], jointW: 1.6, vary: 0.1,
-    colours: [[196, 164, 122], [186, 150, 110], [204, 176, 136], [178, 138, 104], [190, 158, 124]] });
+    colours: [[192, 152, 118], [178, 130, 100], [202, 168, 132], [166, 114, 90], [188, 148, 120]] });
   grain(ctx, seed + 3, 0.22);
 }
 function bricks(ctx, seed) {

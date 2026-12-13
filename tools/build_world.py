@@ -111,7 +111,8 @@ PLASTER, TIMBER, STONE, BRICK, CONCRETE, WOODEN, GARAGE, MODERN = range(8)
 R_TILE, R_DARK, R_FLAT, R_METAL = range(4)
 
 PLASTER_TINTS = [0xf4efe4, 0xf1e6cc, 0xefe0b4, 0xe9d3a8, 0xf3ded0, 0xe4e7e2, 0xdfe6ee, 0xf6f3ee,
-                 0xe7c9a4, 0xead9c2, 0xd9e2cf, 0xf0d9b0, 0xe6b89a, 0xfaf6ea]
+                 0xe7c9a4, 0xead9c2, 0xd9e2cf, 0xf0d9b0, 0xe6b89a, 0xfaf6ea,
+                 0xe8c070, 0xe8b4a4, 0xcfdcb8, 0xc8d8e4, 0xf0d890, 0xd8a878]
 TIMBER_TINTS = [0xf6f0e0, 0xf3e7c8, 0xf0dfb6, 0xf7f3ea, 0xecd9c0]
 
 def make_buildings():
@@ -130,7 +131,7 @@ def make_buildings():
             c = local(shape(f['geometry'])).centroid; centre = (c.x, c.y)
     if centre is None: centre = (SIZE_X / 2, SIZE_Z / 2)
 
-    out = []
+    out, towers = [], []
     for f in feats:
         p = f['properties']
         if p.get('is_underground'): continue
@@ -198,14 +199,14 @@ def make_buildings():
             # ---- facade
             win = 1
             if tower or church or 'mauer' in lname: style, tint = STONE, 0xffffff
-            elif cls in ('garage', 'garages'): style, tint, win = GARAGE, PLASTER_TINTS[int(h01(bid, 't') * 14)], 0
+            elif cls in ('garage', 'garages'): style, tint, win = GARAGE, PLASTER_TINTS[int(h01(bid, 't') * len(PLASTER_TINTS))], 0
             elif cls in WOOD or (cls == '' and area < 30): style, tint, win = WOODEN, 0xffffff, 0
             elif cls in ('industrial', 'warehouse', 'storage_tank', 'silo'): style, tint, win = CONCRETE, 0xffffff, 0
             elif cls in ('commercial', 'retail', 'office', 'supermarket', 'sports_centre', 'train_station') and not old:
                 style, tint = MODERN, 0xffffff
             elif old and h01(bid, 's') < 0.5 and area > 40: style, tint = TIMBER, TIMBER_TINTS[int(h01(bid, 't') * 5)]
             elif h01(bid, 's') > 0.95: style, tint = BRICK, 0xffffff
-            else: style, tint = PLASTER, PLASTER_TINTS[int(h01(bid, 't') * 14)]
+            else: style, tint = PLASTER, PLASTER_TINTS[int(h01(bid, 't') * len(PLASTER_TINTS))]
             if p.get('facade_color') and str(p['facade_color']).startswith('#') and len(p['facade_color']) == 7:
                 tint = int(p['facade_color'][1:], 16)
             if total < 3.2: win = 0
@@ -225,6 +226,24 @@ def make_buildings():
                  'ob': [r1(ocx), r1(ocz), round(ax[0], 3), round(ax[1], 3), r1(L / 2), r1(Wd / 2)]}
             if name: b['n'] = name
             out.append(b)
+            if cls == 'church' and area > 500:
+                towers.append((ocx, ocz, ax, L, Wd, base))
+    # Parish churches are mapped as one outline; give them their towers (a tall west tower and two
+    # smaller ones flanking the choir, as on St. Peter und Paul).
+    for ocx, ocz, ax, L, Wd, base in towers:
+        if ax[0] > 0: ax = (-ax[0], -ax[1])            # axis pointing west
+        nx, nz = -ax[1], ax[0]
+        def tower(along, side, half, wall, spire):
+            cx, cz = ocx + ax[0] * along + nx * side, ocz + ax[1] * along + nz * side
+            sq = Polygon([(cx + ax[0] * a * half + nx * b_ * half, cz + ax[1] * a * half + nz * b_ * half)
+                          for a, b_ in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
+            out.append({'p': rings(sq), 'h': r1(wall + spire), 'rh': r1(spire), 'rs': 2, 'st': STONE, 'ti': 0xffffff,
+                        'rm': R_DARK, 'w': 1, 'b': r1(base - MIN_ELEV),
+                        'ob': [r1(cx), r1(cz), round(ax[0], 3), round(ax[1], 3), r1(half), r1(half)]})
+        tw = Wd * 0.2
+        tower(L / 2 - tw + 1.5, 0, tw, 34, 14)
+        te = Wd * 0.13
+        for sd in (-1, 1): tower(-L * 0.22, sd * (Wd / 2 - te + 0.5), te, 24, 9)
     return out, centre
 
 # ---------------------------------------------------------------- roads & rails

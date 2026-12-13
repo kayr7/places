@@ -27,7 +27,7 @@ TILE[L.RED] = 1; TILE[L.BRONZE] = 1; TILE[L.BARK] = 1; TILE[L.LEAVES] = 2; TILE[
 TILE[L.STEPS] = 1; TILE[L.ROOF_TILE] = 2; TILE[L.ROOF_DARK] = 2; TILE[L.BLOSSOM] = 2;
 
 // Per-face shader modes.
-export const MODE = { PLAIN: 0, FACADE: 1, GLOW: 2, WATER: 3, NATURAL: 4, FOLIAGE: 5, GARAGE: 6 };
+export const MODE = { PLAIN: 0, FACADE: 1, GLOW: 2, WATER: 3, NATURAL: 4, FOLIAGE: 5, GARAGE: 6, MONUMENT: 7 };
 
 // Codes written by tools/build_world.py
 export const STYLE = { PLASTER: 0, TIMBER: 1, STONE: 2, BRICK: 3, CONCRETE: 4, WOODEN: 5, GARAGE: 6, MODERN: 7 };

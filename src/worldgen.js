@@ -343,7 +343,7 @@ export function generate(cx, cz, lod) {
     const mkWall = (dir) => {
       switch (b.st) {
         case STYLE.TIMBER: return pal(L.TIMBER, fac, b.ti, seed, yOff, null, dir);
-        case STYLE.STONE: return pal(L.STONE, fac, 0xffffff, seed, yOff, null, dir);
+        case STYLE.STONE: return pal(L.STONE, b.w ? MODE.MONUMENT : MODE.PLAIN, 0xffffff, seed, yOff, null, dir);
         case STYLE.BRICK: return pal(L.BRICK, fac, 0xffffff, seed, yOff, null, dir);
         case STYLE.CONCRETE: return pal(L.METAL_PANEL, MODE.PLAIN, 0xffffff, seed, yOff, null, dir);
         case STYLE.WOODEN: return pal(L.PLANKS, MODE.PLAIN, [0xffffff, 0xd8c8b0, 0xb8a890][seed % 3], seed, yOff, null, dir);
@@ -574,7 +574,7 @@ export function generate(cx, cz, lod) {
           const cu = [p, p + w, p + w, p], cv = [q, q, q + h, q + h];
           const layer = pLayer[id], T = TILE[layer], yOff = pYOff[id];
           let mode = pMode[id];
-          if (axis === 1 && (mode === MODE.FACADE || mode === MODE.GARAGE)) mode = MODE.PLAIN;
+          if (axis === 1 && (mode === MODE.FACADE || mode === MODE.GARAGE || mode === MODE.MONUMENT)) mode = MODE.PLAIN;
           const tint = pTint[id], pn = pNor[id];
           let pd = pDir[id];
           // stair-step faces that look along the wall would only show a smeared sliver of the facade: keep them plain

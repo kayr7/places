@@ -129,12 +129,18 @@ material.onBeforeCompile = (shader) => {
       int mode = int(vInfo.y + 0.5);
       vec2 tuv = vAuv;
       vec2 cell = floor(tuv);
-      float ch = hash21(cell + vInfo.z * 17.0);
+      float seed = floor(vInfo.z + 0.5);
+      float ch = hash21(cell + seed * 17.0);
       if (mode == 1) {                                   // facade: pick plain / window / door per bay & storey
+        // half-timbered houses stand on a plastered masonry ground floor
+        if (layer == ${L.TIMBER}.0 && cell.y < 0.5) layer = ${L.PLASTER}.0;
         if (cell.y > -0.5) {
           if (cell.y < 0.5 && ch < 0.17) layer += 2.0;
           else if (ch < 0.93) layer += 1.0;
         }
+      } else if (mode == 7) {                            // churches & towers: one row of tall windows, few doors
+        if (cell.y > 0.5 && cell.y < 1.5 && ch < 0.8) layer += 1.0;
+        else if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.08) layer += 2.0;
       } else if (mode == 6) {                            // garage
         if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.75) layer = ${L.GARAGE_DOOR}.0;
       }
@@ -153,8 +159,8 @@ material.onBeforeCompile = (shader) => {
       diffuseColor.rgb *= alb;
       vGlow = vec3(0.0);
       float glass = 1.0 - smoothstep(0.08, 0.35, tex.a);
-      if (mode == 1 && glass > 0.0) {
-        float lit = step(hash21(cell * 1.7 + vInfo.z + 3.1), 0.55 * uNight);
+      if ((mode == 1 || mode == 7) && glass > 0.0) {
+        float lit = step(hash21(cell * 1.7 + seed + 3.1), 0.55 * uNight);
         vGlow = vec3(1.0, 0.74, 0.36) * glass * lit * 1.3;
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.35, glass * lit);
       }
@@ -343,7 +349,7 @@ let acc = 0, frames = 0, fps = 0, slow = 0, tAll = 0;
 window.__world = { player, chunks, world, scene, camera, renderer, setTime: (t) => { timeOfDay = t; } };
 
 function frame() {
-  const dt = Math.min(0.05, clock.getDelta());
+  const dt = Math.min(0.1, clock.getDelta());
   tAll += dt;
   if (!ready) {
     const done = 1 - chunks.pending / initialJobs;
