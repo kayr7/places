@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Weil der Stadt – Voxel World</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; color: #fff; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .panel { position: fixed; background: rgba(14, 18, 24, .62); backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 10px 12px; }
+  #info { top: 12px; left: 12px; min-width: 210px; }
+  #info h1 { font-size: 15px; margin: 0 0 2px; letter-spacing: .02em; }
+  #place { font-size: 13px; color: #ffd98a; min-height: 18px; }
+  #stats { font-size: 11.5px; color: #b9c2cc; font-variant-numeric: tabular-nums; white-space: pre; margin-top: 4px; }
+  #controls { top: 12px; right: 12px; display: flex; flex-direction: column; gap: 6px; width: 200px; }
+  #controls label { font-size: 11.5px; color: #b9c2cc; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  select, input[type=range] { width: 100%; }
+  select { background: #1b222c; color: #fff; border: 1px solid #3a4553; border-radius: 6px; padding: 4px; font: inherit; font-size: 12px; }
+  #mapwrap { left: 12px; bottom: 12px; padding: 6px; line-height: 0; }
+  #map { width: 190px; height: 190px; border-radius: 6px; }
+  #cross { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: rgba(255,255,255,.75); box-shadow: 0 0 0 1px rgba(0,0,0,.4); pointer-events: none; }
+  #attr { position: fixed; right: 8px; bottom: 6px; font-size: 10.5px; color: rgba(255,255,255,.75); text-shadow: 0 1px 2px #000; text-align: right; max-width: 60vw; }
+  #attr a { color: inherit; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(10,14,20,.55), rgba(10,14,20,.9)); cursor: pointer; z-index: 5; }
+  #overlay .box { text-align: center; max-width: 520px; padding: 24px; }
+  #overlay h2 { font-size: 34px; margin: 0 0 4px; font-weight: 650; }
+  #overlay p { color: #c9d1d9; margin: 6px 0 16px; }
+  #overlay .keys { display: grid; grid-template-columns: auto auto; gap: 4px 18px; justify-content: center; text-align: left; font-size: 13px; color: #c9d1d9; margin-bottom: 18px; }
+  kbd { background: #252d38; border: 1px solid #3f4a59; border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; font: 12px ui-monospace, monospace; color: #fff; }
+  #go { display: inline-block; padding: 10px 26px; border-radius: 999px; background: #e0a83a; color: #1b1405; font-weight: 650; font-size: 15px; }
+  #go.wait { background: #3a4553; color: #c9d1d9; }
+  #bar { height: 4px; background: #252d38; border-radius: 2px; overflow: hidden; margin: 14px auto 0; width: 240px; }
+  #bar i { display: block; height: 100%; width: 0; background: #e0a83a; transition: width .2s; }
+  @media (max-width: 700px) { #controls { display: none; } #map { width: 120px; height: 120px; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="cross"></div>
+<div id="info" class="panel"><h1>Weil der Stadt</h1><div id="place"></div><div id="stats"></div></div>
+<div id="controls" class="panel">
+  <label>Go to<select id="goto"></select></label>
+  <label><span>Time <b id="clock">10:30</b></span></label>
+  <input id="time" type="range" min="0" max="24" step="0.05" value="10.5">
+  <label>Time flows<input id="flow" type="checkbox" checked style="width:auto"></label>
+  <label>View distance<select id="quality"><option value="0">Low</option><option value="1" selected>Medium</option><option value="2">High</option><option value="3">Ultra</option></select></label>
+</div>
+<div id="mapwrap" class="panel"><canvas id="map" width="380" height="380"></canvas></div>
+<div id="attr"></div>
+<div id="overlay"><div class="box">
+  <h2>Weil der Stadt</h2>
+  <p>An open voxel world built from OpenStreetMap data and real terrain elevation.</p>
+  <div class="keys">
+    <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> walk</span><span><kbd>Mouse</kbd> look around</span>
+    <span><kbd>Shift</kbd> run</span><span><kbd>Space</kbd> jump / fly up</span>
+    <span><kbd>F</kbd> toggle flying</span><span><kbd>C</kbd> fly down</span>
+    <span><kbd>T</kbd> / <kbd>G</kbd> time ±1 h</span><span><kbd>M</kbd> toggle map · <kbd>Esc</kbd> menu</span>
+  </div>
+  <span id="go" class="wait">Loading…</span>
+  <div id="bar"><i></i></div>
+</div></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

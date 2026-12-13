@@ -1,0 +1,19 @@
+{
+  "name": "weil-der-stadt-voxel",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Open-world voxel simulation of Weil der Stadt built from OpenStreetMap data and real elevation",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "data": "cd tools && python3 fetch_overture.py && python3 fetch_dem.py && python3 build_world.py"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
