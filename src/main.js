@@ -1,0 +1,393 @@
+import * as THREE from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { L, BLOCK } from './materials.js';
+import { buildTextureArray } from './textures.js';
+import { ChunkManager } from './chunks.js';
+import { Player } from './player.js';
+import { initWorld, elev } from './worldgen.js';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+
+// ------------------------------------------------------------------ data
+const [world, heightBuffer] = await Promise.all([
+  fetch('./data/world.json').then((r) => r.json()),
+  fetch('./data/height.bin').then((r) => r.arrayBuffer()),
+]);
+initWorld(world, heightBuffer.slice(0));       // main thread copy: elevation lookups for physics & HUD
+const meta = world.meta;
+$('attr').innerHTML = 'Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL) via Overture Maps · Elevation: Mapzen Terrain Tiles';
+
+// ------------------------------------------------------------------ renderer & scene
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xbfd4e8, 200, 640);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 9000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+const sky = new Sky();
+sky.scale.setScalar(8000);
+sky.material.uniforms.turbidity.value = 4;
+sky.material.uniforms.rayleigh.value = 1.6;
+sky.material.uniforms.mieCoefficient.value = 0.004;
+sky.material.uniforms.mieDirectionalG.value = 0.85;
+scene.add(sky);
+
+const hemi = new THREE.HemisphereLight(0xcfe2ff, 0x6b6250, 1);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+const SH = 120;
+Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 1, far: 900 });
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.25;
+scene.add(sun, sun.target);
+
+// street lamps: the nearest few get a real light at night
+const lamps = [];
+for (let i = 0; i < world.props.length; i += 3) if (world.props[i] === 0) lamps.push([world.props[i + 1], world.props[i + 2]]);
+const lampLights = Array.from({ length: 8 }, () => { const l = new THREE.PointLight(0xffc98a, 0, 26, 1.6); scene.add(l); return l; });
+function updateLamps(px, pz, night) {
+  const near = lamps.map((l) => [Math.hypot(l[0] - px, l[1] - pz), l]).filter((a) => a[0] < 90).sort((a, b) => a[0] - b[0]);
+  lampLights.forEach((light, i) => {
+    const n = near[i];
+    if (!n || night < 0.02) { light.intensity = 0; return; }
+    light.position.set(n[1][0] + 0.25, elev(n[1][0], n[1][1]) + 5.0, n[1][1] + 0.25);
+    light.intensity = 260 * night;
+  });
+}
+
+// stars
+{
+  const n = 1800, p = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1, a = Math.random() * 6.283, r = Math.sqrt(1 - u * u);
+    p[i * 3] = r * Math.cos(a) * 6000; p[i * 3 + 1] = Math.abs(u) * 6000; p[i * 3 + 2] = r * Math.sin(a) * 6000;
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  var stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  scene.add(stars);
+}
+
+// drifting clouds: one big noise-shaded plane
+const clouds = new THREE.Mesh(
+  new THREE.PlaneGeometry(16000, 16000).rotateX(Math.PI / 2),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, fog: false,
+    uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(1, 1, 1) }, uCover: { value: 0.52 } },
+    vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: `
+      uniform float uTime; uniform vec3 uColor; uniform float uCover; varying vec3 vW;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+      float fbm(vec2 p){ float s = 0.0, a = 0.5; for(int i=0;i<5;i++){ s += a*n(p); p = p*2.03 + 17.0; a *= 0.5; } return s; }
+      void main(){
+        vec2 p = vW.xz * 0.00055 + vec2(uTime * 0.004, uTime * 0.0015);
+        float d = fbm(p), a = smoothstep(uCover, uCover + 0.22, d);
+        float edge = 1.0 - smoothstep(2500.0, 7500.0, length(vW.xz - cameraPosition.xz));
+        vec3 c = uColor * mix(1.0, 0.72, smoothstep(uCover + 0.1, uCover + 0.45, d));
+        gl_FragColor = vec4(c, a * edge * 0.92);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }),
+);
+clouds.material.side = THREE.DoubleSide;
+clouds.renderOrder = 1;
+scene.add(clouds);
+
+// ------------------------------------------------------------------ voxel material
+const atlas = buildTextureArray(renderer);
+const uniforms = { uAtlas: { value: atlas }, uTime: { value: 0 }, uNight: { value: 0 } };
+const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
+material.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, uniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+      attribute vec2 auv; attribute vec3 info; attribute vec3 tint;
+      varying vec2 vAuv; varying vec3 vInfo; varying vec3 vTint; varying vec3 vWPos;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vAuv = auv; vInfo = info; vTint = tint; vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      uniform sampler2DArray uAtlas; uniform float uTime; uniform float uNight;
+      varying vec2 vAuv; varying vec3 vInfo; varying vec3 vTint; varying vec3 vWPos;
+      vec3 vGlow;
+      float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(hash21(i), hash21(i+vec2(1,0)), f.x), mix(hash21(i+vec2(0,1)), hash21(i+vec2(1,1)), f.x), f.y); }`)
+    .replace('#include <map_fragment>', `
+      float layer = floor(vInfo.x + 0.5);
+      int mode = int(vInfo.y + 0.5);
+      vec2 tuv = vAuv;
+      vec2 cell = floor(tuv);
+      float seed = floor(vInfo.z + 0.5);
+      float ch = hash21(cell + seed * 17.0);
+      if (mode == 1) {                                   // facade: pick plain / window / door per bay & storey
+        // half-timbered houses stand on a plastered masonry ground floor
+        if (layer == ${L.TIMBER}.0 && cell.y < 0.5) layer = ${L.PLASTER}.0;
+        if (cell.y > -0.5) {
+          if (cell.y < 0.5 && ch < 0.17) layer += 2.0;
+          else if (ch < 0.93) layer += 1.0;
+        }
+      } else if (mode == 7) {                            // churches & towers: one row of tall windows, few doors
+        if (cell.y > 0.5 && cell.y < 1.5 && ch < 0.8) layer += 1.0;
+        else if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.08) layer += 2.0;
+      } else if (mode == 6) {                            // garage
+        if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.75) layer = ${L.GARAGE_DOOR}.0;
+      }
+      vec4 tex;
+      if (mode == 3) {                                   // water: two layers drifting against each other
+        vec2 w = vec2(sin(uTime * 0.6 + tuv.y * 3.0), cos(uTime * 0.5 + tuv.x * 3.0)) * 0.03;
+        tex = mix(texture(uAtlas, vec3(tuv + w + vec2(uTime * 0.03, 0.0), layer)),
+                  texture(uAtlas, vec3(tuv * 1.7 - w + vec2(0.0, uTime * 0.02), layer)), 0.5);
+      } else tex = texture(uAtlas, vec3(tuv, layer));
+      vec3 alb = tex.rgb * mix(vec3(1.0), vTint, smoothstep(0.55, 0.9, tex.a));
+      if (mode == 4 || mode == 5) {                      // break up tiling on natural surfaces
+        float n = vnoise(vWPos.xz * 0.045) * 0.55 + vnoise(vWPos.xz * 0.21 + 31.0) * 0.45;
+        alb *= 0.78 + 0.44 * n;
+        if (mode == 5) alb *= 0.9 + 0.2 * vnoise(vWPos.xy * 0.9 + vWPos.z);
+      }
+      diffuseColor.rgb *= alb;
+      vGlow = vec3(0.0);
+      float glass = 1.0 - smoothstep(0.08, 0.35, tex.a);
+      if ((mode == 1 || mode == 7) && glass > 0.0) {
+        float lit = step(hash21(cell * 1.7 + seed + 3.1), 0.55 * uNight);
+        vGlow = vec3(1.0, 0.74, 0.36) * glass * lit * 1.3;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.35, glass * lit);
+      }
+      if (mode == 2) vGlow = vec3(1.0, 0.86, 0.6) * (0.15 + 2.2 * uNight);
+    `)
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vGlow;');
+};
+
+// ------------------------------------------------------------------ world, player
+const QUALITY = [[1.5, 2.5, 6], [1.5, 3.5, 9], [2.5, 4.5, 12], [2.5, 5.5, 16]];
+const chunks = new ChunkManager(scene, material, world, heightBuffer);
+const groundAt = (x, z) => chunks.topAt(x, z) ?? elev(x, z);
+const player = new Player(camera, canvas, groundAt, { x0: 2, z0: 2, x1: meta.sizeX - 2, z1: meta.sizeZ - 2 });
+
+function setQuality(q) {
+  const [r0, r1, r2] = QUALITY[q];
+  chunks.setRange(r0, r1, r2);
+  scene.fog.near = r2 * BLOCK * 0.35; scene.fog.far = r2 * BLOCK * 0.98;
+}
+$('quality').value = params.get('q') ?? '1';
+setQuality(+$('quality').value);
+$('quality').onchange = (e) => { setQuality(+e.target.value); e.target.blur(); };
+
+// spawn on the market square: nearest pedestrian street vertex to the town hall
+function spawnPoint() {
+  let best = null, bd = 1e9;
+  for (const r of world.roads) {
+    if (!['pedestrian', 'living_street', 'residential', 'footway'].includes(r.c)) continue;
+    for (let i = 0; i < r.p.length; i += 2) {
+      const d = Math.hypot(r.p[i] - meta.centre[0], r.p[i + 1] - meta.centre[1]);
+      if (d > 14 && d < bd) { bd = d; best = [r.p[i], r.p[i + 1]]; }
+    }
+  }
+  return best ?? meta.centre;
+}
+const spawn = spawnPoint();
+const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
+if (params.has('x')) player.teleport(+params.get('x'), +params.get('z'), +(params.get('yaw') ?? 0));
+else player.teleport(spawn[0], spawn[1], yawTo(spawn[0], spawn[1], meta.centre[0], meta.centre[1]));
+if (params.has('pitch')) player.pitch = +params.get('pitch');
+if (params.has('fly')) { player.fly = true; player.pos.y += +params.get('fly'); }
+
+// landmarks menu
+const named = world.buildings.filter((b) => b.n).map((b) => ({ n: b.n.split(';')[0], x: b.ob[0], z: b.ob[1], r: Math.max(b.ob[4], b.ob[5]) }));
+{
+  const sel = $('goto');
+  sel.add(new Option('Marktplatz (start)', ''));
+  [...named].sort((a, b) => a.n.localeCompare(b.n, 'de')).forEach((b) => sel.add(new Option(b.n, named.indexOf(b))));
+  sel.onchange = () => {
+    if (sel.value === '') player.teleport(spawn[0], spawn[1]);
+    else {
+      const b = named[+sel.value];
+      // stand on the nearest road next to the landmark, looking at it
+      let best = [b.x + b.r + 6, b.z], bd = 1e9;
+      for (const r of world.roads) for (let i = 0; i < r.p.length; i += 2) {
+        const d = Math.hypot(r.p[i] - b.x, r.p[i + 1] - b.z);
+        if (d > b.r + 3 && d < bd) { bd = d; best = [r.p[i], r.p[i + 1]]; }
+      }
+      player.teleport(best[0], best[1], yawTo(best[0], best[1], b.x, b.z));
+      player.pitch = 0.12;
+    }
+    sel.blur();
+  };
+}
+
+// ------------------------------------------------------------------ day / night
+let timeOfDay = +(params.get('t') ?? 10.5);
+const LAT = (meta.bbox[1] + meta.bbox[3]) / 2 * Math.PI / 180, DECL = 14 * Math.PI / 180;
+const sunDir = new THREE.Vector3(), lightDir = new THREE.Vector3();
+const C = (r, g, b) => new THREE.Color(r, g, b);
+const FOG_DAY = C(0.56, 0.70, 0.88), FOG_DUSK = C(0.80, 0.52, 0.36), FOG_NIGHT = C(0.02, 0.03, 0.06);
+const SUN_DAY = C(1, 0.96, 0.9), SUN_LOW = C(1, 0.55, 0.28), MOON = C(0.45, 0.55, 0.8);
+function updateSky() {
+  const h = (timeOfDay - 12) * 15 * Math.PI / 180;
+  const up = Math.sin(LAT) * Math.sin(DECL) + Math.cos(LAT) * Math.cos(DECL) * Math.cos(h);
+  const east = -Math.cos(DECL) * Math.sin(h);
+  const north = Math.cos(LAT) * Math.sin(DECL) - Math.sin(LAT) * Math.cos(DECL) * Math.cos(h);
+  sunDir.set(east, up, -north).normalize();
+  sky.material.uniforms.sunPosition.value.copy(sunDir);
+  const day = THREE.MathUtils.smoothstep(up, -0.08, 0.12);         // 0 night .. 1 day
+  const high = THREE.MathUtils.smoothstep(up, 0.0, 0.35);
+  const night = 1 - day;
+  uniforms.uNight.value = THREE.MathUtils.smoothstep(-up, -0.12, 0.1);
+  if (up > -0.02) { lightDir.copy(sunDir); if (lightDir.y < 0.06) lightDir.y = 0.06; }
+  else lightDir.set(-sunDir.x, Math.max(0.35, -sunDir.y), -sunDir.z);
+  lightDir.normalize();
+  sun.color.copy(SUN_LOW).lerp(SUN_DAY, high).lerp(MOON, night);
+  sun.intensity = 4.2 * day * (0.35 + 0.65 * high) + 0.7 * night;
+  hemi.intensity = 2.3 * day + 0.55 * night;
+  hemi.color.setRGB(0.75, 0.86, 1).lerp(C(0.3, 0.38, 0.6), night);
+  hemi.groundColor.setRGB(0.45, 0.42, 0.34).lerp(C(0.05, 0.06, 0.1), night);
+  scene.fog.color.copy(FOG_DUSK).lerp(FOG_DAY, high).lerp(FOG_NIGHT, night);
+  renderer.toneMappingExposure = 0.46 + 0.3 * night;
+  stars.material.opacity = THREE.MathUtils.smoothstep(night, 0.6, 1);
+  clouds.material.uniforms.uColor.value.copy(FOG_DUSK).lerp(C(1, 1, 1), high).multiplyScalar(0.12 + 0.88 * day);
+  const hh = Math.floor(timeOfDay), mm = Math.floor((timeOfDay - hh) * 60);
+  $('clock').textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+$('time').value = timeOfDay;
+$('time').oninput = (e) => { timeOfDay = +e.target.value % 24; };
+$('flow').checked = !params.has('t');
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyT') timeOfDay = (timeOfDay + 1) % 24;
+  if (e.code === 'KeyG') timeOfDay = (timeOfDay + 23) % 24;
+  if (e.code === 'KeyM') $('mapwrap').style.display = $('mapwrap').style.display === 'none' ? '' : 'none';
+});
+
+// ------------------------------------------------------------------ HUD
+const namedRoads = world.roads.filter((r) => r.n);
+for (const r of namedRoads) {
+  r.bb = [1e9, 1e9, -1e9, -1e9];
+  for (let i = 0; i < r.p.length; i += 2) { r.bb[0] = Math.min(r.bb[0], r.p[i]); r.bb[2] = Math.max(r.bb[2], r.p[i]); r.bb[1] = Math.min(r.bb[1], r.p[i + 1]); r.bb[3] = Math.max(r.bb[3], r.p[i + 1]); }
+}
+function segDist(p, x, z) {
+  let best = 1e9;
+  for (let j = 0; j + 3 < p.length; j += 2) {
+    const dx = p[j + 2] - p[j], dz = p[j + 3] - p[j + 1], l2 = dx * dx + dz * dz;
+    const t = l2 ? Math.max(0, Math.min(1, ((x - p[j]) * dx + (z - p[j + 1]) * dz) / l2)) : 0;
+    best = Math.min(best, Math.hypot(x - p[j] - t * dx, z - p[j + 1] - t * dz));
+  }
+  return best;
+}
+function whereAmI(x, z) {
+  let street = null, sd = 22;
+  for (const r of namedRoads) {
+    if (x < r.bb[0] - sd || x > r.bb[2] + sd || z < r.bb[1] - sd || z > r.bb[3] + sd) continue;
+    const d = segDist(r.p, x, z);
+    if (d < sd) { sd = d; street = r.n; }
+  }
+  let place = null, pd = 1e9;
+  for (const b of named) { const d = Math.hypot(b.x - x, b.z - z) - b.r; if (d < 22 && d < pd) { pd = d; place = b.n; } }
+  return [place, street].filter(Boolean).join(' · ');
+}
+
+// minimap
+const map = $('map'), mctx = map.getContext('2d');
+const ROAD_COL = ['#fafafa', '#e8e4dc', '#d9d2c5', '#cfc6b0', '#b9a888', '#d0d0d0'];
+const AREA_COL = { 2: '#d6cf9a', 3: '#7fae6e', 4: '#a9c98c', 5: '#b5d29a', 7: '#eadfb0', 8: '#8fd08a', 9: '#e4dfd6', 10: '#dcdcdc', 11: '#c9c4bd', 14: '#8fc3e8', 1: '#c1dba0' };
+for (const a of world.areas) { a.bb = [1e9, 1e9, -1e9, -1e9]; const p = a.p[0]; for (let i = 0; i < p.length; i += 2) { a.bb[0] = Math.min(a.bb[0], p[i]); a.bb[2] = Math.max(a.bb[2], p[i]); a.bb[1] = Math.min(a.bb[1], p[i + 1]); a.bb[3] = Math.max(a.bb[3], p[i + 1]); } }
+for (const r of world.roads) if (!r.bb) { r.bb = [1e9, 1e9, -1e9, -1e9]; for (let i = 0; i < r.p.length; i += 2) { r.bb[0] = Math.min(r.bb[0], r.p[i]); r.bb[2] = Math.max(r.bb[2], r.p[i]); r.bb[1] = Math.min(r.bb[1], r.p[i + 1]); r.bb[3] = Math.max(r.bb[3], r.p[i + 1]); } }
+function drawMap() {
+  const W = map.width, R = 170, sc = W / (2 * R), px = player.pos.x, pz = player.pos.z;
+  const X = (x) => (x - px) * sc + W / 2, Z = (z) => (z - pz) * sc + W / 2;
+  const vis = (bb) => bb[2] > px - R && bb[0] < px + R && bb[3] > pz - R && bb[1] < pz + R;
+  const ring = (p) => { mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.closePath(); };
+  mctx.fillStyle = '#cfe3b4'; mctx.fillRect(0, 0, W, W);
+  for (const a of world.areas) { const c = AREA_COL[a.t]; if (!c || !vis(a.bb)) continue; mctx.fillStyle = c; mctx.beginPath(); a.p.forEach(ring); mctx.fill('evenodd'); }
+  mctx.strokeStyle = '#8fc3e8'; mctx.lineCap = mctx.lineJoin = 'round';
+  for (const w of world.waterways) { mctx.lineWidth = Math.max(1.5, w.w * sc); mctx.beginPath(); const p = w.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke(); }
+  for (const r of world.roads) {
+    if (!vis(r.bb)) continue;
+    mctx.strokeStyle = ROAD_COL[r.s]; mctx.lineWidth = Math.max(1.2, r.w * sc); mctx.beginPath();
+    const p = r.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke();
+  }
+  mctx.strokeStyle = '#555'; mctx.lineWidth = 2; mctx.setLineDash([6, 4]);
+  for (const r of world.rails) { mctx.beginPath(); const p = r.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke(); }
+  mctx.setLineDash([]);
+  mctx.fillStyle = '#b79a82'; mctx.beginPath();
+  for (const b of world.buildings) { if (Math.abs(b.ob[0] - px) > R + 40 || Math.abs(b.ob[1] - pz) > R + 40) continue; b.p.forEach(ring); }
+  mctx.fill('evenodd');
+  // player arrow
+  mctx.save(); mctx.translate(W / 2, W / 2); mctx.rotate(-player.yaw);
+  mctx.fillStyle = '#d4281c'; mctx.strokeStyle = '#fff'; mctx.lineWidth = 3;
+  mctx.beginPath(); mctx.moveTo(0, -16); mctx.lineTo(11, 12); mctx.lineTo(0, 6); mctx.lineTo(-11, 12); mctx.closePath(); mctx.stroke(); mctx.fill();
+  mctx.restore();
+  mctx.fillStyle = '#222'; mctx.font = 'bold 22px system-ui'; mctx.fillText('N', W - 28, 28);
+}
+
+// ------------------------------------------------------------------ start / pause overlay
+const overlay = $('overlay'), go = $('go');
+let started = false, ready = false;
+overlay.addEventListener('click', () => {
+  if (!ready) return;
+  started = true; overlay.style.display = 'none';
+  canvas.requestPointerLock?.();
+});
+canvas.addEventListener('click', () => { if (started && !player.locked) canvas.requestPointerLock?.(); });
+player.onLock = (locked) => { if (!locked && started && !('ontouchstart' in window)) { go.textContent = 'Click to continue'; overlay.style.display = 'flex'; } };
+
+// ------------------------------------------------------------------ main loop
+await chunks.ready;
+chunks.update(player.pos.x, player.pos.z);
+const initialJobs = Math.max(1, chunks.pending);
+const clock = new THREE.Clock();
+let acc = 0, frames = 0, fps = 0, slow = 0, tAll = 0;
+window.__world = { player, chunks, world, scene, camera, renderer, setTime: (t) => { timeOfDay = t; } };
+
+function frame() {
+  const dt = Math.min(0.1, clock.getDelta());
+  tAll += dt;
+  if (!ready) {
+    const done = 1 - chunks.pending / initialJobs;
+    document.querySelector('#bar i').style.width = Math.round(done * 100) + '%';
+    if (chunks.topAt(player.pos.x, player.pos.z) !== null && done > 0.45) {
+      ready = true; go.textContent = 'Click to explore'; go.classList.remove('wait'); $('bar').style.display = 'none';
+      player.teleport(player.pos.x, player.pos.z);
+      if (params.has('fly')) player.pos.y += +params.get('fly');
+      if (params.has('auto')) { started = true; overlay.style.display = 'none'; }
+    }
+  }
+  if (started) player.update(dt); else { player.camera.position.set(player.pos.x, player.pos.y + 1.68, player.pos.z); player.camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ'); if (!params.has('x') && ready) player.yaw += dt * 0.05; }
+  if ($('flow').checked && started) { timeOfDay = (timeOfDay + dt / 60) % 24; $('time').value = timeOfDay; }
+  updateSky();
+
+  // sun & shadow frustum follow the player (snapped to avoid shimmering)
+  const cx = Math.round(camera.position.x / 4) * 4, cy = Math.round(camera.position.y / 4) * 4, cz = Math.round(camera.position.z / 4) * 4;
+  sun.target.position.set(cx, cy, cz);
+  sun.position.set(cx + lightDir.x * 400, cy + lightDir.y * 400, cz + lightDir.z * 400);
+  sky.position.copy(camera.position); stars.position.copy(camera.position);
+  clouds.position.set(camera.position.x, 520, camera.position.z);
+  uniforms.uTime.value = tAll; clouds.material.uniforms.uTime.value = tAll;
+
+  acc += dt; frames++; slow += dt;
+  if (slow > 0.2) {
+    slow = 0;
+    chunks.update(player.pos.x, player.pos.z);
+    drawMap();
+    updateLamps(player.pos.x, player.pos.z, uniforms.uNight.value);
+    $('place').textContent = whereAmI(player.pos.x, player.pos.z) || ' ';
+  }
+  if (acc > 0.5) {
+    fps = Math.round(frames / acc); acc = 0; frames = 0;
+    const lon = meta.bbox[0] + player.pos.x / meta.sizeX * (meta.bbox[2] - meta.bbox[0]);
+    const lat = meta.bbox[3] - player.pos.z / meta.sizeZ * (meta.bbox[3] - meta.bbox[1]);
+    $('stats').textContent = `${lat.toFixed(5)}° N  ${lon.toFixed(5)}° E\n${Math.round(player.pos.y + meta.minElevation)} m a.s.l.${player.fly ? '  ✈ flying' : ''}\n${fps} fps · ${chunks.stats.chunks} chunks · ${(chunks.stats.tris / 1e6).toFixed(2)} M tris${chunks.pending ? ' · loading ' + chunks.pending : ''}`;
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
