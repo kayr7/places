@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { L, BLOCK } from './materials.js';
+import { L, BLOCK, TILE, LAYER_COUNT } from './materials.js';
 import { buildTextureArray } from './textures.js';
 import { ChunkManager } from './chunks.js';
 import { Player } from './player.js';
@@ -104,57 +104,81 @@ clouds.material.side = THREE.DoubleSide;
 clouds.renderOrder = 1;
 scene.add(clouds);
 
-// ------------------------------------------------------------------ voxel material
-const atlas = buildTextureArray(renderer);
-const uniforms = { uAtlas: { value: atlas }, uTime: { value: 0 }, uNight: { value: 0 } };
+// ------------------------------------------------------------------ world material
+const atlas = await buildTextureArray(renderer);
+const uniforms = { uAtlas: { value: atlas }, uTime: { value: 0 }, uNight: { value: 0 }, uTile: { value: Array.from(TILE) } };
 const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
 material.onBeforeCompile = (shader) => {
   Object.assign(shader.uniforms, uniforms);
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
-      attribute vec2 auv; attribute vec3 info; attribute vec3 tint;
-      varying vec2 vAuv; varying vec3 vInfo; varying vec3 vTint; varying vec3 vWPos;`)
+      attribute vec2 auv; attribute vec4 info; attribute vec4 tint; attribute vec4 tlay;
+      varying vec2 vAuv; varying vec4 vInfo; varying vec3 vTint; varying vec4 vTl; varying vec3 vWPos;`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>
-      vAuv = auv; vInfo = info; vTint = tint; vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`);
+      vAuv = auv; vInfo = info; vTint = tint.rgb; vTl = tlay; vWPos = (modelMatrix * vec4(position, 1.0)).xyz;`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
-      uniform sampler2DArray uAtlas; uniform float uTime; uniform float uNight;
-      varying vec2 vAuv; varying vec3 vInfo; varying vec3 vTint; varying vec3 vWPos;
+      uniform sampler2DArray uAtlas; uniform float uTime; uniform float uNight; uniform float uTile[${LAYER_COUNT}];
+      varying vec2 vAuv; varying vec4 vInfo; varying vec3 vTint; varying vec4 vTl; varying vec3 vWPos;
       vec3 vGlow;
       float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
       float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-        return mix(mix(hash21(i), hash21(i+vec2(1,0)), f.x), mix(hash21(i+vec2(0,1)), hash21(i+vec2(1,1)), f.x), f.y); }`)
+        return mix(mix(hash21(i), hash21(i+vec2(1,0)), f.x), mix(hash21(i+vec2(0,1)), hash21(i+vec2(1,1)), f.x), f.y); }
+      vec4 waterTex(vec2 uv, vec2 dx, vec2 dy) {
+        vec2 w = vec2(sin(uTime * 0.6 + uv.y * 3.0), cos(uTime * 0.5 + uv.x * 3.0)) * 0.03;
+        return mix(textureGrad(uAtlas, vec3(uv + w + vec2(uTime * 0.03, 0.0), ${L.WATER}.0), dx, dy),
+                   textureGrad(uAtlas, vec3(uv * 1.7 - w + vec2(0.0, uTime * 0.02), ${L.WATER}.0), dx * 1.7, dy * 1.7), 0.5);
+      }
+      // ground layer sampled with world coordinates in metres
+      vec4 ground(float layer, vec2 wuv, vec2 dx, vec2 dy) {
+        float t = 1.0 / uTile[int(layer)];
+        if (layer == ${L.WATER}.0) return waterTex(wuv * t, dx * t, dy * t);
+        return textureGrad(uAtlas, vec3(wuv * t, layer), dx * t, dy * t);
+      }`)
     .replace('#include <map_fragment>', `
       float layer = floor(vInfo.x + 0.5);
       int mode = int(vInfo.y + 0.5);
-      vec2 tuv = vAuv;
+      vec2 tuv = vAuv, gdx = dFdx(vAuv), gdy = dFdy(vAuv);
       vec2 cell = floor(tuv);
-      float seed = floor(vInfo.z + 0.5);
+      float seed = floor(vInfo.z + 0.5), floors = vInfo.w;
       float ch = hash21(cell + seed * 17.0);
-      if (mode == 1) {                                   // facade: pick plain / window / door per bay & storey
-        // half-timbered houses stand on a plastered masonry ground floor
-        if (layer == ${L.TIMBER}.0 && cell.y < 0.5) layer = ${L.PLASTER}.0;
-        if (cell.y > -0.5) {
-          if (cell.y < 0.5 && ch < 0.17) layer += 2.0;
-          else if (ch < 0.93) layer += 1.0;
-        }
-      } else if (mode == 7) {                            // churches & towers: one row of tall windows, few doors
-        if (cell.y > 0.5 && cell.y < 1.5 && ch < 0.8) layer += 1.0;
-        else if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.08) layer += 2.0;
-      } else if (mode == 6) {                            // garage
-        if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.75) layer = ${L.GARAGE_DOOR}.0;
-      }
+      bool storey = cell.y > -0.5 && cell.y < floors - 0.5;       // not foundation, not gable
       vec4 tex;
-      if (mode == 3) {                                   // water: two layers drifting against each other
-        vec2 w = vec2(sin(uTime * 0.6 + tuv.y * 3.0), cos(uTime * 0.5 + tuv.x * 3.0)) * 0.03;
-        tex = mix(texture(uAtlas, vec3(tuv + w + vec2(uTime * 0.03, 0.0), layer)),
-                  texture(uAtlas, vec3(tuv * 1.7 - w + vec2(0.0, uTime * 0.02), layer)), 0.5);
-      } else tex = texture(uAtlas, vec3(tuv, layer));
+      if (mode == 8) {                                   // terrain: blend the materials of the four cell corners
+        vec4 l4 = floor(vTl + 0.5);
+        if (l4.x == l4.y && l4.x == l4.z && l4.x == l4.w) tex = ground(l4.x, tuv, gdx, gdy);
+        else {
+          vec2 w = clamp(vInfo.zw, 0.0, 1.0);
+          w += (vec2(vnoise(vWPos.xz * 2.3), vnoise(vWPos.xz * 2.3 + 40.0)) - 0.5) * 0.45;   // ragged, natural edges
+          w = smoothstep(0.34, 0.66, w);
+          tex = mix(mix(ground(l4.x, tuv, gdx, gdy), ground(l4.y, tuv, gdx, gdy), w.x),
+                    mix(ground(l4.z, tuv, gdx, gdy), ground(l4.w, tuv, gdx, gdy), w.x), w.y);
+        }
+        tex.a = 1.0;
+      } else {
+        if (mode == 1) {                                 // facade: pick plain / window / door per bay & storey
+          if (layer == ${L.TIMBER}.0 && cell.y < 0.5) layer = ${L.PLASTER}.0;   // plastered masonry ground floor
+          if (storey) {
+            if (cell.y < 0.5 && ch < 0.17) layer += 2.0;
+            else if (ch < 0.93) layer += 1.0;
+          }
+        } else if (mode == 6) {                          // garage
+          if (cell.y > -0.5 && cell.y < 0.5 && ch < 0.75) layer = ${L.GARAGE_DOOR}.0;
+        } else if (mode == 7) {                          // churches & towers: tall windows, few doors
+          if (storey) {
+            if (cell.y < 0.5 && ch < 0.1) layer += 2.0;
+            else if ((cell.y > 0.5 || floors < 1.5) && ch < 0.8) layer += 1.0;
+          }
+        }
+        if (mode == 3) tex = waterTex(tuv, gdx, gdy);
+        else tex = textureGrad(uAtlas, vec3(tuv, layer), gdx, gdy);
+        if (mode == 5 && tex.a < 0.45) discard;          // cut-out foliage
+      }
       vec3 alb = tex.rgb * mix(vec3(1.0), vTint, smoothstep(0.55, 0.9, tex.a));
-      if (mode == 4 || mode == 5) {                      // break up tiling on natural surfaces
+      if (mode == 8 || mode == 5) {                      // break up tiling with large-scale variation
         float n = vnoise(vWPos.xz * 0.045) * 0.55 + vnoise(vWPos.xz * 0.21 + 31.0) * 0.45;
-        alb *= 0.78 + 0.44 * n;
-        if (mode == 5) alb *= 0.9 + 0.2 * vnoise(vWPos.xy * 0.9 + vWPos.z);
+        alb *= 0.84 + 0.32 * n;
+        if (mode == 5) alb *= 0.85 + 0.3 * vnoise(vWPos.xy * 0.9 + vWPos.z);
       }
       diffuseColor.rgb *= alb;
       vGlow = vec3(0.0);

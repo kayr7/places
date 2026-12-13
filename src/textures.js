@@ -4,7 +4,9 @@
 import * as THREE from 'three';
 import { L, LAYER_COUNT } from './materials.js';
 
-const S = 128;
+const S = 128;          // logical painting size (the canvas is scaled 2x)
+const R = 256;          // real pixel size of every layer
+const IMG = {};         // photo textures (public/textures), loaded before painting
 
 function rng(seed) {
   let a = seed >>> 0;
@@ -39,16 +41,26 @@ const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[
 const mul = (a, f) => [a[0] * f, a[1] * f, a[2] * f];
 
 function canvas() {
-  const c = document.createElement('canvas'); c.width = c.height = S;
-  return [c, c.getContext('2d', { willReadFrequently: true })];
+  const c = document.createElement('canvas'); c.width = c.height = R;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.scale(R / S, R / S);
+  return [c, ctx];
+}
+
+/** fill the layer with a photo texture, repeated n x n times */
+function photo(ctx, name, n = 1, overlay = null) {
+  if (maskBase(ctx)) return;
+  const im = IMG[name];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) ctx.drawImage(im, i * S / n, j * S / n, S / n + 0.02, S / n + 0.02);
+  if (overlay) { ctx.fillStyle = overlay; ctx.fillRect(0, 0, S, S); }
 }
 
 /** Fill with noisy colour: colour = mix(c1, c2, fbm) * grain */
 function noiseFill(ctx, c1, c2, seed, { base = 4, grain = 0.08, oct = 4 } = {}) {
   if (maskBase(ctx)) return;
-  const img = ctx.createImageData(S, S), d = img.data, f = fbm(seed, base, oct), r = rng(seed + 99);
-  for (let y = 0, o = 0; y < S; y++) for (let x = 0; x < S; x++, o += 4) {
-    const t = Math.min(1, Math.max(0, (f(x / S, y / S) - 0.25) * 2)), g = 1 + (r() - 0.5) * 2 * grain;
+  const img = ctx.createImageData(R, R), d = img.data, f = fbm(seed, base, oct), r = rng(seed + 99);
+  for (let y = 0, o = 0; y < R; y++) for (let x = 0; x < R; x++, o += 4) {
+    const t = Math.min(1, Math.max(0, (f(x / R, y / R) - 0.25) * 2)), g = 1 + (r() - 0.5) * 2 * grain;
     d[o] = (c1[0] + (c2[0] - c1[0]) * t) * g; d[o + 1] = (c1[1] + (c2[1] - c1[1]) * t) * g; d[o + 2] = (c1[2] + (c2[2] - c1[2]) * t) * g; d[o + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
@@ -116,9 +128,9 @@ function bond(ctx, seed, { rows, cols, joint, jointW, colours, vary = 0.12, offs
 }
 function grain(ctx, seed, amount) {
   if (MASK) return;
-  const img = ctx.getImageData(0, 0, S, S), d = img.data, r = rng(seed), f = fbm(seed + 5, 3, 3);
-  for (let y = 0, o = 0; y < S; y++) for (let x = 0; x < S; x++, o += 4) {
-    const g = 1 + (r() - 0.5) * amount + (f(x / S, y / S) - 0.5) * amount * 1.5;
+  const img = ctx.getImageData(0, 0, R, R), d = img.data, r = rng(seed), f = fbm(seed + 5, 3, 3);
+  for (let y = 0, o = 0; y < R; y++) for (let x = 0; x < R; x++, o += 4) {
+    const g = 1 + (r() - 0.5) * amount + (f(x / R, y / R) - 0.5) * amount * 1.5;
     d[o] *= g; d[o + 1] *= g; d[o + 2] *= g;
   }
   ctx.putImageData(img, 0, 0);
@@ -166,14 +178,15 @@ function door1(ctx, { x = 1.0, w = 1.0, h = 2.1, colour = [96, 62, 38], frame = 
 }
 
 function plasterBase(ctx, seed) {
-  noiseFill(ctx, [226, 224, 218], [247, 246, 241], seed, { base: 3, grain: 0.035 });
+  photo(ctx, 'plaster');
   // dirt streaks near the ground & subtle storey line
   const g = ctx.createLinearGradient(0, S - 0.5 * M, 0, S); g.addColorStop(0, 'rgba(120,110,95,0)'); g.addColorStop(1, 'rgba(120,110,95,0.10)');
   ctx.fillStyle = g; ctx.fillRect(0, S - 0.5 * M, S, 0.5 * M);
 }
 function timberBase(ctx, seed, withWindow) {
-  noiseFill(ctx, [232, 226, 212], [250, 246, 236], seed, { base: 3, grain: 0.04 });
-  const beam = (c) => css(c, FIXED), r = rng(seed), b = 0.16;
+  photo(ctx, 'plaster');
+  const pat = MASK ? null : ctx.createPattern(IMG.beam, 'repeat');
+  const beam = (c) => (MASK ? css(c, FIXED) : pat), r = rng(seed), b = 0.17;
   const wood = () => mul([104, 68, 44], 0.88 + r() * 0.24);
   // sill + top plate (storey lines), posts at the bay edges
   ctx.fillStyle = beam(wood()); rectM(ctx, 0, 0, 3, b);
@@ -191,16 +204,8 @@ function timberBase(ctx, seed, withWindow) {
     ctx.beginPath(); ctx.moveTo(2.05 * M, S - 0.95 * M); ctx.lineTo(0.95 * M, S - 2.3 * M); ctx.stroke();
   }
 }
-function ashlar(ctx, seed) {
-  bond(ctx, seed, { rows: 6, cols: 3, joint: [120, 104, 86], jointW: 1.6, vary: 0.1,
-    colours: [[192, 152, 118], [178, 130, 100], [202, 168, 132], [166, 114, 90], [188, 148, 120]] });
-  grain(ctx, seed + 3, 0.22);
-}
-function bricks(ctx, seed) {
-  bond(ctx, seed, { rows: 16, cols: 6, joint: [176, 168, 154], jointW: 1.2, vary: 0.14,
-    colours: [[150, 70, 52], [140, 62, 48], [162, 82, 58], [128, 58, 46], [156, 92, 70]] });
-  grain(ctx, seed + 3, 0.14);
-}
+function ashlar(ctx) { photo(ctx, 'stone', 2, 'rgba(150,70,40,0.10)'); }
+function bricks(ctx) { photo(ctx, 'brick', 3); }
 function modernPanel(ctx, seed) {
   noiseFill(ctx, [198, 202, 204], [214, 217, 219], seed, { base: 2, grain: 0.02 });
   ctx.fillStyle = 'rgba(90,96,100,0.5)';
@@ -227,7 +232,7 @@ function roofTiles(ctx, seed, colours, dark) {
 
 // ------------------------------------------------------------------ foliage
 function leaves(ctx, seed, bg, colours, r0, r1, n) {
-  ctx.fillStyle = css(bg); ctx.fillRect(0, 0, S, S);
+  if (bg) { ctx.fillStyle = css(bg); ctx.fillRect(0, 0, S, S); }
   const r = rng(seed);
   for (let pass = 0; pass < 3; pass++) {
     const f = 0.62 + pass * 0.22;
@@ -241,46 +246,25 @@ function leaves(ctx, seed, bg, colours, r0, r1, n) {
 
 // ------------------------------------------------------------------ all layers
 const PAINT = {
-  [L.GRASS]: (c) => grass(c, 1, [70, 96, 44], [104, 126, 60], 0),
-  [L.MEADOW]: (c) => grass(c, 2, [98, 112, 52], [142, 148, 74], 46),
-  [L.FARMLAND]: (c) => {
-    noiseFill(c, [112, 84, 54], [146, 112, 74], 3, { base: 4, grain: 0.12 });
-    for (let i = 0; i < 8; i++) {
-      const g = c.createLinearGradient(i * 16, 0, i * 16 + 16, 0);
-      g.addColorStop(0, 'rgba(40,24,10,0.34)'); g.addColorStop(0.5, 'rgba(255,230,190,0.12)'); g.addColorStop(1, 'rgba(40,24,10,0.34)');
-      c.fillStyle = g; c.fillRect(i * 16, 0, 16, S);
-    }
-    speckle(c, 160, 4, [[84, 122, 46], [104, 140, 58]], 0.8, 1.6, 0.8);
-  },
-  [L.FOREST]: (c) => {
-    noiseFill(c, [66, 52, 34], [98, 80, 50], 5, { base: 4, grain: 0.14 });
-    speckle(c, 420, 6, [[124, 92, 50], [92, 66, 38], [140, 112, 60], [70, 84, 40], [52, 40, 28]], 1, 2.6, 0.85);
-    strokes(c, 90, 7, [[56, 40, 26], [120, 100, 70]], 6, 1, 0.8);
-    speckle(c, 50, 8, [[60, 100, 40], [76, 116, 48]], 1, 3, 0.7);
-  },
-  [L.DIRT]: (c) => { noiseFill(c, [108, 84, 58], [146, 118, 84], 9, { base: 4, grain: 0.12 }); speckle(c, 130, 10, [[90, 70, 50], [160, 140, 110], [120, 100, 80]], 0.6, 1.8, 0.7); },
-  [L.SAND]: (c) => { noiseFill(c, [206, 184, 132], [230, 212, 164], 11, { base: 5, grain: 0.09 }); speckle(c, 120, 12, [[180, 160, 110], [240, 228, 190]], 0.4, 1, 0.6); },
-  [L.GRAVEL]: (c) => stones(c, 13, [104, 98, 88], [[168, 162, 150], [146, 138, 124], [190, 184, 172], [128, 122, 112], [176, 160, 136]], 900, 1.2, 2.6),
-  [L.ASPHALT]: (c) => {
-    noiseFill(c, [56, 57, 60], [76, 77, 80], 15, { base: 3, grain: 0.16 });
-    speckle(c, 700, 16, [[98, 98, 100], [40, 40, 42], [112, 110, 106]], 0.3, 0.8, 0.6);
-    strokes(c, 5, 17, [[30, 30, 32]], 26, 0.8, 0.55);
-  },
-  [L.PAVERS]: (c) => { bond(c, 18, { rows: 16, cols: 8, joint: [96, 92, 86], jointW: 1.3, vary: 0.1, colours: [[168, 162, 154], [154, 148, 140], [176, 168, 156], [160, 150, 144], [172, 158, 148]] }); grain(c, 19, 0.16); },
-  [L.COBBLE]: (c) => { bond(c, 20, { rows: 14, cols: 12, joint: [92, 86, 78], jointW: 2.0, vary: 0.16, round: 2.6, colours: [[150, 140, 128], [132, 124, 116], [164, 150, 134], [120, 112, 106], [158, 138, 122], [140, 134, 130]] }); grain(c, 21, 0.2); },
-  [L.STEPS]: (c) => {
-    noiseFill(c, [150, 146, 138], [178, 174, 166], 22, { base: 5, grain: 0.1 });
-    c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(0, S / 2 - 3, S, 3); c.fillRect(0, S - 3, S, 3);
-    c.fillStyle = 'rgba(255,255,255,0.2)'; c.fillRect(0, 0, S, 3); c.fillRect(0, S / 2, S, 3);
-  },
+  [L.GRASS]: (c) => photo(c, 'grass', 1, 'rgba(70,128,36,0.30)'),
+  [L.MEADOW]: (c) => { photo(c, 'meadow', 1, 'rgba(96,140,40,0.38)'); speckle(c, 30, 2, [[250, 250, 235], [245, 215, 70]], 0.4, 0.8, 0.8); },
+  [L.FARMLAND]: (c) => photo(c, 'farmland'),
+  [L.FOREST]: (c) => photo(c, 'forest'),
+  [L.DIRT]: (c) => photo(c, 'dirt'),
+  [L.SAND]: (c) => photo(c, 'sand', 1, 'rgba(255,240,200,0.25)'),
+  [L.GRAVEL]: (c) => photo(c, 'gravel'),
+  [L.ASPHALT]: (c) => photo(c, 'asphalt'),
+  [L.PAVERS]: (c) => photo(c, 'pavers'),
+  [L.COBBLE]: (c) => photo(c, 'cobble'),
+  [L.STEPS]: (c) => photo(c, 'steps'),
   [L.WATER]: (c) => {
     noiseFill(c, [38, 82, 98], [64, 118, 132], 23, { base: 3, grain: 0.03 });
     strokes(c, 70, 24, [[150, 196, 206], [110, 164, 180]], 9, 1.1, 0.4, 0.1);
     strokes(c, 40, 25, [[22, 56, 70]], 12, 1.4, 0.4, 0.1);
   },
-  [L.PITCH]: (c) => { grass(c, 26, [62, 108, 48], [80, 126, 58], 0); c.fillStyle = 'rgba(255,255,255,0.07)'; c.fillRect(0, 0, S / 2, S); },
+  [L.PITCH]: (c) => { photo(c, 'grass', 1, 'rgba(60,160,60,0.18)'); c.fillStyle = 'rgba(255,255,255,0.05)'; c.fillRect(0, 0, S / 2, S); },
   [L.TARTAN]: (c) => { noiseFill(c, [158, 70, 52], [180, 86, 64], 27, { base: 6, grain: 0.14 }); },
-  [L.BALLAST]: (c) => stones(c, 28, [70, 62, 56], [[128, 116, 104], [110, 100, 92], [146, 132, 116], [96, 88, 82], [120, 96, 80]], 620, 1.8, 3.4),
+  [L.BALLAST]: (c) => photo(c, 'ballast'),
   [L.RAIL]: (c) => { noiseFill(c, [112, 100, 92], [150, 142, 136], 29, { base: 6, grain: 0.08 }); strokes(c, 40, 30, [[92, 66, 48]], 14, 2, 0.35); },
   [L.PAINT]: (c) => { noiseFill(c, [214, 214, 208], [236, 236, 230], 31, { base: 6, grain: 0.07 }); speckle(c, 50, 32, [[90, 90, 92]], 0.5, 1.6, 0.35); },
   [L.SLEEPER]: (c) => { noiseFill(c, [84, 70, 58], [112, 98, 84], 33, { base: 5, grain: 0.12 }); strokes(c, 30, 34, [[50, 40, 32]], 30, 1, 0.5, 0); },
@@ -291,9 +275,9 @@ const PAINT = {
   [L.TIMBER]: (c) => timberBase(c, 43, false),
   [L.TIMBER_WIN]: (c) => { timberBase(c, 43, true); window1(c, { x: 1.0, y: 0.98, w: 1.0, h: 1.3, frame: [238, 232, 220], sill: [74, 48, 30] }); },
   [L.TIMBER_DOOR]: (c) => { timberBase(c, 43, true); door1(c, { colour: [58, 84, 60], frame: [74, 48, 30] }); },
-  [L.STONE]: (c) => ashlar(c, 46),
+  [L.STONE]: (c) => ashlar(c),
   [L.STONE_WIN]: (c) => {
-    ashlar(c, 46);
+    ashlar(c);
     // tall pointed-arch window
     const x = 1.05, w = 0.9, y = 0.5, h = 1.7;
     c.fillStyle = css([150, 124, 96], FIXED); rectM(c, x - 0.1, y - 0.1, w + 0.2, h + 0.1);
@@ -306,7 +290,7 @@ const PAINT = {
     c.fillStyle = css([150, 124, 96], FIXED); rectM(c, x + w / 2 - 0.03, y, 0.06, h + 0.3);
   },
   [L.STONE_DOOR]: (c) => {
-    ashlar(c, 46);
+    ashlar(c);
     const x = 0.8, w = 1.4, h = 1.7;
     c.fillStyle = css([150, 124, 96], FIXED); rectM(c, x - 0.12, 0, w + 0.24, h);
     c.beginPath(); c.ellipse((x + w / 2) * M, S - h * M, (w / 2 + 0.12) * M, 0.8 * M, 0, Math.PI, 0); c.fill();
@@ -315,9 +299,9 @@ const PAINT = {
     c.fillStyle = css([50, 34, 22], FIXED); rectM(c, x + w / 2 - 0.02, 0, 0.04, h + 0.65);
     for (const yy of [0.4, 1.3]) rectM(c, x, yy, w, 0.07);
   },
-  [L.BRICK]: (c) => bricks(c, 49),
-  [L.BRICK_WIN]: (c) => { bricks(c, 49); window1(c, { lintel: [196, 186, 168], sill: [196, 186, 168] }); },
-  [L.BRICK_DOOR]: (c) => { bricks(c, 49); door1(c, { colour: [44, 66, 84], glass: true }); },
+  [L.BRICK]: (c) => bricks(c),
+  [L.BRICK_WIN]: (c) => { bricks(c); window1(c, { lintel: [196, 186, 168], sill: [196, 186, 168] }); },
+  [L.BRICK_DOOR]: (c) => { bricks(c); door1(c, { colour: [44, 66, 84], glass: true }); },
   [L.MODERN]: (c) => modernPanel(c, 52),
   [L.MODERN_WIN]: (c) => {
     modernPanel(c, 52);
@@ -329,60 +313,62 @@ const PAINT = {
     c.fillStyle = css([52, 56, 60], FIXED); rectM(c, 0.4, 0, 2.2, 2.4);
     glassPane(c, 0.47, 0.07, 1.0, 2.26); glassPane(c, 1.53, 0.07, 1.0, 2.26);
   },
-  [L.METAL_PANEL]: (c) => {
-    noiseFill(c, [176, 180, 182], [196, 200, 202], 55, { base: 2, grain: 0.03 });
-    for (let x = 0; x < S; x += 8) { const g = c.createLinearGradient(x, 0, x + 8, 0); g.addColorStop(0, 'rgba(0,0,0,0.22)'); g.addColorStop(0.5, 'rgba(255,255,255,0.16)'); g.addColorStop(1, 'rgba(0,0,0,0.22)'); c.fillStyle = g; c.fillRect(x, 0, 8, S); }
-    c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(0, S - 2, S, 2);
-  },
-  [L.PLANKS]: (c) => {
-    const r = rng(56);
-    for (let x = 0; x < S; x += 16) { c.fillStyle = css(mul([134, 100, 66], 0.8 + r() * 0.4)); c.fillRect(x, 0, 16, S); c.fillStyle = 'rgba(30,18,8,0.6)'; c.fillRect(x, 0, 1.5, S); }
-    strokes(c, 220, 57, [[90, 64, 40], [160, 126, 88]], 22, 0.8, 0.35, 1.57);
-    grain(c, 58, 0.14);
-  },
+  [L.METAL_PANEL]: (c) => photo(c, 'metal'),
+  [L.PLANKS]: (c) => photo(c, 'planks'),
   [L.GARAGE_DOOR]: (c) => {
     plasterBase(c, 40);
     c.fillStyle = css([120, 118, 114], FIXED); rectM(c, 0.2, 0, 2.6, 2.3);
     for (let i = 0; i < 5; i++) { c.fillStyle = css(mul([226, 226, 222], i % 2 ? 0.97 : 1), FIXED); rectM(c, 0.27, 0.03 + i * 0.44, 2.46, 0.41); c.fillStyle = css([150, 150, 148], FIXED); rectM(c, 0.27, 0.03 + i * 0.44, 2.46, 0.03); }
     c.fillStyle = css([60, 60, 60], FIXED); rectM(c, 1.4, 0.95, 0.2, 0.05);
   },
-  [L.ROOF_TILE]: (c) => roofTiles(c, 60, [[170, 84, 56], [156, 72, 48], [182, 96, 62], [146, 70, 52], [164, 90, 66]], false),
-  [L.ROOF_DARK]: (c) => roofTiles(c, 61, [[76, 72, 74], [66, 62, 66], [86, 80, 80], [70, 58, 54]], true),
+  [L.ROOF_TILE]: (c) => photo(c, 'roof_tile'),
+  [L.ROOF_DARK]: (c) => photo(c, 'roof_dark'),
   [L.ROOF_FLAT]: (c) => stones(c, 62, [72, 72, 72], [[124, 124, 122], [108, 108, 106], [140, 138, 134], [96, 96, 96]], 1000, 0.9, 1.8),
   [L.ROOF_METAL]: (c) => {
     noiseFill(c, [150, 156, 160], [172, 178, 182], 63, { base: 2, grain: 0.03 });
     for (let x = 0; x < S; x += 32) { c.fillStyle = 'rgba(255,255,255,0.3)'; c.fillRect(x, 0, 2, S); c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(x + 2, 0, 2, S); }
   },
-  [L.BARK]: (c) => { noiseFill(c, [74, 58, 44], [104, 86, 66], 64, { base: 4, grain: 0.12 }); strokes(c, 130, 65, [[44, 34, 26], [124, 106, 84]], 20, 1.6, 0.6, 1.57); },
-  [L.LEAVES]: (c) => leaves(c, 66, [24, 38, 20], [[66, 104, 50], [82, 120, 56], [58, 94, 48], [98, 130, 64]], 2.5, 5.5, 240),
-  [L.CONIFER]: (c) => { c.fillStyle = css([14, 30, 20]); c.fillRect(0, 0, S, S); strokes(c, 900, 67, [[32, 62, 44], [42, 74, 52], [26, 50, 38], [54, 84, 60]], 7, 1.4, 0.9); },
-  [L.HEDGE]: (c) => leaves(c, 68, [22, 36, 20], [[58, 96, 48], [70, 108, 52], [50, 86, 44]], 1.5, 3.2, 520),
+  [L.BARK]: (c) => photo(c, 'bark'),
+  [L.LEAVES]: (c) => leaves(c, 66, null, [[66, 104, 50], [82, 120, 56], [58, 94, 48], [98, 130, 64]], 2.5, 5.5, 135),
+  [L.CONIFER]: (c) => strokes(c, 1500, 67, [[44, 80, 56], [56, 94, 64], [36, 66, 48], [70, 106, 74]], 9, 2.6, 1),
+  [L.HEDGE]: (c) => leaves(c, 68, [34, 54, 30], [[70, 112, 56], [84, 126, 62], [60, 100, 52]], 1.5, 3.2, 520),
   [L.IRON]: (c) => { noiseFill(c, [44, 46, 50], [62, 64, 68], 69, { base: 4, grain: 0.06 }); },
   [L.LIGHT]: (c) => { c.fillStyle = css([255, 240, 200]); c.fillRect(0, 0, S, S); c.strokeStyle = css([44, 46, 50]); c.lineWidth = 14; c.strokeRect(0, 0, S, S); },
   [L.YELLOW]: (c) => { noiseFill(c, [236, 190, 20], [250, 208, 40], 70, { base: 3, grain: 0.04 }); c.strokeStyle = 'rgba(0,0,0,0.3)'; c.lineWidth = 4; c.strokeRect(0, 0, S, S); },
   [L.RED]: (c) => noiseFill(c, [170, 30, 26], [196, 44, 36], 71, { base: 3, grain: 0.05 }),
   [L.BRONZE]: (c) => { noiseFill(c, [58, 92, 80], [104, 140, 120], 72, { base: 4, grain: 0.1 }); speckle(c, 60, 73, [[70, 56, 40], [40, 60, 52]], 2, 6, 0.4); },
-  [L.BLOSSOM]: (c) => { leaves(c, 74, [26, 40, 22], [[62, 96, 46], [78, 110, 54]], 2.5, 5, 200); speckle(c, 260, 75, [[250, 236, 240], [244, 206, 220], [255, 250, 246]], 1.2, 2.4, 0.95); },
+  [L.ROOF_OLD]: (c) => photo(c, 'roof_old', 1, 'rgba(176,72,40,0.34)'),
+  [L.BLOSSOM]: (c) => { leaves(c, 74, null, [[62, 96, 46], [78, 110, 54]], 2.5, 5, 95); speckle(c, 260, 75, [[250, 236, 240], [244, 206, 220], [255, 250, 246]], 1.2, 2.4, 0.95); },
 };
 
-export function buildTextureArray(renderer) {
-  const data = new Uint8Array(S * S * 4 * LAYER_COUNT);
+const PHOTOS = ['grass', 'meadow', 'farmland', 'forest', 'dirt', 'sand', 'gravel', 'asphalt', 'pavers', 'cobble', 'steps', 'ballast',
+  'roof_tile', 'roof_old', 'roof_dark', 'plaster', 'stone', 'brick', 'planks', 'beam', 'bark', 'metal'];
+
+export async function buildTextureArray(renderer) {
+  await Promise.all(PHOTOS.map(async (n) => { IMG[n] = await createImageBitmap(await (await fetch(`./textures/${n}.jpg`)).blob()); }));
+  const data = new Uint8Array(R * R * 4 * LAYER_COUNT);
   for (let layer = 0; layer < LAYER_COUNT; layer++) {
-    const [cv, ctx] = canvas();
-    ctx.fillStyle = '#f0f'; ctx.fillRect(0, 0, S, S);
+    const [, ctx] = canvas();
+    const foliage = layer === L.LEAVES || layer === L.CONIFER || layer === L.BLOSSOM;
+    if (!foliage) { ctx.fillStyle = '#f0f'; ctx.fillRect(0, 0, S, S); }
     MASK = false;
     PAINT[layer]?.(ctx);
-    const src = ctx.getImageData(0, 0, S, S).data, base = layer * S * S * 4;
-    for (let i = 3; i < src.length; i += 4) src[i] = 255;
+    const src = ctx.getImageData(0, 0, R, R).data, base = layer * R * R * 4;
+    if (foliage) {
+      // cut-out leaves: keep alpha, and give the transparent pixels the average leaf colour so mip-maps don't darken
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < src.length; i += 4) if (src[i + 3] > 200) { r += src[i]; g += src[i + 1]; b += src[i + 2]; n++; }
+      for (let i = 0; i < src.length; i += 4) if (src[i + 3] < 40) { src[i] = r / n; src[i + 1] = g / n; src[i + 2] = b / n; src[i + 3] = 0; } else src[i + 3] = 255;
+    } else for (let i = 3; i < src.length; i += 4) src[i] = 255;
     if ((layer >= L.PLASTER && layer <= L.MODERN_DOOR) || layer === L.GARAGE_DOOR) {
       const [, mctx] = canvas();
       MASK = true; PAINT[layer](mctx); MASK = false;
-      const m = mctx.getImageData(0, 0, S, S).data;
+      const m = mctx.getImageData(0, 0, R, R).data;
       for (let i = 0; i < src.length; i += 4) src[i + 3] = m[i];
     }
-    for (let y = 0; y < S; y++) data.set(src.subarray((S - 1 - y) * S * 4, (S - y) * S * 4), base + y * S * 4);   // flip: v=0 is the bottom
+    for (let y = 0; y < R; y++) data.set(src.subarray((R - 1 - y) * R * 4, (R - y) * R * 4), base + y * R * 4);   // flip: v=0 is the bottom
   }
-  const tex = new THREE.DataArrayTexture(data, S, S, LAYER_COUNT);
+  const tex = new THREE.DataArrayTexture(data, R, R, LAYER_COUNT);
   tex.format = THREE.RGBAFormat; tex.type = THREE.UnsignedByteType;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;

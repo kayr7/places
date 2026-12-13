@@ -5,7 +5,7 @@ import { CHUNK, LOD_VOXEL, BLOCK } from './materials.js';
 
 export class ChunkManager {
   constructor(scene, material, world, heightBuffer, opts = {}) {
-    this.scene = scene; this.material = material; this.world = world;
+    this.scene = scene; this.material = material; this.depthMaterial = opts.depthMaterial; this.world = world;
     this.r0 = opts.r0 ?? 1.5; this.r1 = opts.r1 ?? 3.5; this.r2 = opts.r2 ?? 10;
     this.blocks = new Map();
     this.queue = [];
@@ -98,24 +98,27 @@ export class ChunkManager {
     const size = CHUNK * LOD_VOXEL[m.lod];
     const entry = { cx: m.cx, cz: m.cz, mesh: null, top: null };
     const r = m.mesh;
-    if (r && r.idx.length) {
+    if (r) entry.top = r.top;
+    if (r && r.idx && r.idx.length) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(r.nor, 3, true));
       g.setAttribute('auv', new THREE.BufferAttribute(r.uvs, 2));
-      g.setAttribute('info', new THREE.BufferAttribute(r.inf, 3));
-      g.setAttribute('tint', new THREE.BufferAttribute(r.tin, 3, true));
+      g.setAttribute('info', new THREE.BufferAttribute(r.inf, 4));
+      g.setAttribute('tint', new THREE.BufferAttribute(r.tin, 4, true));
+      g.setAttribute('tlay', new THREE.BufferAttribute(r.tl, 4));
       g.setIndex(new THREE.BufferAttribute(r.idx, 1));
-      const c = new THREE.Vector3(size / 2, (r.y0 + r.y1) / 2, size / 2);
-      g.boundingSphere = new THREE.Sphere(c, Math.hypot(size / 2, size / 2, (r.y1 - r.y0) / 2));
-      g.boundingBox = new THREE.Box3(new THREE.Vector3(0, r.y0, 0), new THREE.Vector3(size, r.y1, size));
+      const b = r.bounds;
+      g.boundingBox = new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5]));
+      g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
       const mesh = new THREE.Mesh(g, this.material);
+      mesh.customDepthMaterial = this.depthMaterial;
       mesh.position.set(m.cx * size, 0, m.cz * size);
       mesh.castShadow = m.lod < 2; mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false; mesh.updateMatrix();
       mesh.visible = false;
       this.scene.add(mesh);
-      entry.mesh = mesh; entry.top = r.top; entry.tris = r.idx.length / 3;
+      entry.mesh = mesh; entry.tris = r.idx.length / 3;
     }
     lv.chunks.push(entry);
     if (--lv.pending === 0) { lv.ready = true; this.refresh(b); }
@@ -154,8 +157,7 @@ export class ChunkManager {
     for (const c of lv.chunks) {
       if (c.cx !== cx || c.cz !== cz) continue;
       if (!c.top) return null;
-      const t = c.top[Math.floor((z - cz * size) / v) * CHUNK + Math.floor((x - cx * size) / v)];
-      return (t + 1) * v;
+      return c.top[Math.floor((z - cz * size) / v) * CHUNK + Math.floor((x - cx * size) / v)];
     }
     return null;
   }
