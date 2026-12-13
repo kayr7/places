@@ -5,7 +5,7 @@ All Poly Haven assets are CC0 (public domain): https://polyhaven.com/license
 """
 import json, os, io, urllib.request
 from PIL import Image, ImageEnhance
-from config import CACHE, OUT
+from config import CACHE_SHARED, PUBLIC
 
 # our name -> (Poly Haven asset id, brightness, saturation)
 TEXTURES = {
@@ -21,7 +21,7 @@ TEXTURES = {
 SIZE = 256
 
 def fetch(asset):
-    path = os.path.join(CACHE, 'ph', asset + '.jpg')
+    path = os.path.join(CACHE_SHARED, 'ph', asset + '.jpg')
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         req = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'texture-fetch'}), timeout=90).read()
@@ -30,7 +30,7 @@ def fetch(asset):
     return Image.open(path).convert('RGB')
 
 if __name__ == '__main__':
-    out = os.path.join(OUT, '..', 'textures')
+    out = os.path.join(PUBLIC, 'textures')
     os.makedirs(out, exist_ok=True)
     for name, (asset, bright, sat) in TEXTURES.items():
         im = fetch(asset).resize((SIZE, SIZE), Image.LANCZOS)

@@ -1,0 +1,10 @@
+{
+  "default": "weil-der-stadt",
+  "maps": [
+    {
+      "id": "weil-der-stadt",
+      "name": "Weil der Stadt",
+      "path": "data/weil-der-stadt"
+    }
+  ]
+}

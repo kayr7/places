@@ -28,10 +28,11 @@ The world is then served at `https://kayr7.github.io/places/`.
 | `Space` | jump / fly up |
 | `F` | toggle flying, `C` fly down |
 | `T` / `G` | time of day ±1 h |
-| `M` | toggle minimap |
+| `M` | open the map – click anywhere on it to travel there |
 
 The panel in the top right teleports to named landmarks (Rathaus, St. Peter und Paul, Kepler-Museum …),
-sets the time of day and the view distance. On touch screens the left half of the screen moves and the
+sets the time of day and the view distance. The map (`M`, or tap the minimap) shows the whole world:
+scroll or pinch to zoom, drag to pan, click to travel to that spot. On touch screens the left half of the screen moves and the
 right half looks around.
 
 ## What is real and what is generated
@@ -47,14 +48,25 @@ right half looks around.
 
 Area covered: 3.2 km × 2.6 km (8.850–8.893° E, 48.739–48.762° N).
 
+## Adding another map
+
+The app reads its list of maps from `public/maps.json` and offers them in the **Map** selector
+(`?map=<id>` in the URL selects one directly). To add a town:
+
+1. Add an entry with a name and bounding box to `MAPS` in `tools/config.py`.
+2. Run `MAP=<id> npm run data`. This downloads the layers, writes `public/data/<id>/` and registers
+   the map in `public/maps.json`.
+3. Commit the new files.
+
+Keep the area to a few kilometres across – a map is loaded as a whole.
+
 ## How it works
 
 - `tools/` – data pipeline (Python). `fetch_overture.py` downloads the OpenStreetMap-derived layers from
   the public Overture Maps bucket, `fetch_dem.py` downloads Terrarium elevation tiles, and
-  `build_world.py` converts both to local metre coordinates and writes `public/data/world.json`
-  (vector features) and `public/data/height.bin` (4 m elevation grid). Re-run with `npm run data`
-  (needs `pip install pyarrow shapely numpy pillow`); change the bounding box in `tools/config.py`
-  to build a different town.
+  `build_world.py` converts both to local metre coordinates and writes `public/data/<map>/world.json`
+  (vector features) and `public/data/<map>/height.bin` (4 m elevation grid). Re-run with `npm run data`
+  (needs `pip install pyarrow shapely numpy pillow`).
 - `tools/build_textures.py` downloads the photo textures and writes small tileable copies to
   `public/textures/`.
 - `src/worldgen.js` – runs in web workers. For each chunk it builds a smooth terrain mesh whose ground

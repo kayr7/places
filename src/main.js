@@ -10,12 +10,21 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
 // ------------------------------------------------------------------ data
+// public/maps.json lists the available worlds; ?map=<id> selects one
+const manifest = await fetch('./maps.json').then((r) => r.json());
+const mapDef = manifest.maps.find((m) => m.id === params.get('map')) ?? manifest.maps.find((m) => m.id === manifest.default) ?? manifest.maps[0];
 const [world, heightBuffer] = await Promise.all([
-  fetch('./data/world.json').then((r) => r.json()),
-  fetch('./data/height.bin').then((r) => r.arrayBuffer()),
+  fetch(`./${mapDef.path}/world.json`).then((r) => r.json()),
+  fetch(`./${mapDef.path}/height.bin`).then((r) => r.arrayBuffer()),
 ]);
 initWorld(world, heightBuffer.slice(0));       // main thread copy: elevation lookups for physics & HUD
 const meta = world.meta;
+document.title = `${meta.name} – 3D World`;
+for (const el of document.querySelectorAll('.mapname')) el.textContent = meta.name;
+for (const sel of document.querySelectorAll('.mapsel')) {
+  for (const m of manifest.maps) sel.add(new Option(m.name, m.id, false, m.id === mapDef.id));
+  sel.onchange = () => { location.search = '?map=' + encodeURIComponent(sel.value); };
+}
 $('attr').innerHTML = 'Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL) via Overture Maps · Elevation: Mapzen Terrain Tiles';
 
 // ------------------------------------------------------------------ renderer & scene
@@ -289,7 +298,6 @@ $('flow').checked = !params.has('t');
 document.addEventListener('keydown', (e) => {
   if (e.code === 'KeyT') timeOfDay = (timeOfDay + 1) % 24;
   if (e.code === 'KeyG') timeOfDay = (timeOfDay + 23) % 24;
-  if (e.code === 'KeyM') $('mapwrap').style.display = $('mapwrap').style.display === 'none' ? '' : 'none';
 });
 
 // ------------------------------------------------------------------ HUD
@@ -319,38 +327,144 @@ function whereAmI(x, z) {
   return [place, street].filter(Boolean).join(' · ');
 }
 
-// minimap
+// maps: the corner minimap follows the player, the full map (M) shows the whole world and travels on click
 const map = $('map'), mctx = map.getContext('2d');
 const ROAD_COL = ['#fafafa', '#e8e4dc', '#d9d2c5', '#cfc6b0', '#b9a888', '#d0d0d0'];
 const AREA_COL = { 2: '#d6cf9a', 3: '#7fae6e', 4: '#a9c98c', 5: '#b5d29a', 7: '#eadfb0', 8: '#8fd08a', 9: '#e4dfd6', 10: '#dcdcdc', 11: '#c9c4bd', 14: '#8fc3e8', 1: '#c1dba0' };
-for (const a of world.areas) { a.bb = [1e9, 1e9, -1e9, -1e9]; const p = a.p[0]; for (let i = 0; i < p.length; i += 2) { a.bb[0] = Math.min(a.bb[0], p[i]); a.bb[2] = Math.max(a.bb[2], p[i]); a.bb[1] = Math.min(a.bb[1], p[i + 1]); a.bb[3] = Math.max(a.bb[3], p[i + 1]); } }
-for (const r of world.roads) if (!r.bb) { r.bb = [1e9, 1e9, -1e9, -1e9]; for (let i = 0; i < r.p.length; i += 2) { r.bb[0] = Math.min(r.bb[0], r.p[i]); r.bb[2] = Math.max(r.bb[2], r.p[i]); r.bb[1] = Math.min(r.bb[1], r.p[i + 1]); r.bb[3] = Math.max(r.bb[3], r.p[i + 1]); } }
-function drawMap() {
-  const W = map.width, R = 170, sc = W / (2 * R), px = player.pos.x, pz = player.pos.z;
-  const X = (x) => (x - px) * sc + W / 2, Z = (z) => (z - pz) * sc + W / 2;
-  const vis = (bb) => bb[2] > px - R && bb[0] < px + R && bb[3] > pz - R && bb[1] < pz + R;
-  const ring = (p) => { mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.closePath(); };
-  mctx.fillStyle = '#cfe3b4'; mctx.fillRect(0, 0, W, W);
-  for (const a of world.areas) { const c = AREA_COL[a.t]; if (!c || !vis(a.bb)) continue; mctx.fillStyle = c; mctx.beginPath(); a.p.forEach(ring); mctx.fill('evenodd'); }
-  mctx.strokeStyle = '#8fc3e8'; mctx.lineCap = mctx.lineJoin = 'round';
-  for (const w of world.waterways) { mctx.lineWidth = Math.max(1.5, w.w * sc); mctx.beginPath(); const p = w.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke(); }
+const bbox = (p) => { const bb = [1e9, 1e9, -1e9, -1e9]; for (let i = 0; i < p.length; i += 2) { bb[0] = Math.min(bb[0], p[i]); bb[2] = Math.max(bb[2], p[i]); bb[1] = Math.min(bb[1], p[i + 1]); bb[3] = Math.max(bb[3], p[i + 1]); } return bb; };
+for (const a of world.areas) a.bb = bbox(a.p[0]);
+for (const r of world.roads) r.bb ??= bbox(r.p);
+for (const b of world.buildings) b.bb = bbox(b.p[0]);
+/** paint the map centred on world point (cx, cz) at `sc` pixels per metre */
+function paintMap(ctx, W, H, cx, cz, sc, labels) {
+  const X = (x) => (x - cx) * sc + W / 2, Z = (z) => (z - cz) * sc + H / 2;
+  const rx = W / 2 / sc, rz = H / 2 / sc;
+  const vis = (bb) => bb[2] > cx - rx && bb[0] < cx + rx && bb[3] > cz - rz && bb[1] < cz + rz;
+  const ring = (p) => { ctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) ctx.lineTo(X(p[i]), Z(p[i + 1])); ctx.closePath(); };
+  const line = (p) => { ctx.beginPath(); ctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) ctx.lineTo(X(p[i]), Z(p[i + 1])); ctx.stroke(); };
+  ctx.fillStyle = '#2a3038'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#cfe3b4'; ctx.fillRect(X(0), Z(0), meta.sizeX * sc, meta.sizeZ * sc);
+  ctx.save(); ctx.beginPath(); ctx.rect(X(0), Z(0), meta.sizeX * sc, meta.sizeZ * sc); ctx.clip();
+  for (const a of world.areas) { const c = AREA_COL[a.t]; if (!c || !vis(a.bb)) continue; ctx.fillStyle = c; ctx.beginPath(); a.p.forEach(ring); ctx.fill('evenodd'); }
+  ctx.strokeStyle = '#8fc3e8'; ctx.lineCap = ctx.lineJoin = 'round';
+  for (const w of world.waterways) { ctx.lineWidth = Math.max(1.5, w.w * sc); line(w.p); }
   for (const r of world.roads) {
     if (!vis(r.bb)) continue;
-    mctx.strokeStyle = ROAD_COL[r.s]; mctx.lineWidth = Math.max(1.2, r.w * sc); mctx.beginPath();
-    const p = r.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke();
+    ctx.strokeStyle = ROAD_COL[r.s]; ctx.lineWidth = Math.max(1.2, r.w * sc); line(r.p);
   }
-  mctx.strokeStyle = '#555'; mctx.lineWidth = 2; mctx.setLineDash([6, 4]);
-  for (const r of world.rails) { mctx.beginPath(); const p = r.p; mctx.moveTo(X(p[0]), Z(p[1])); for (let i = 2; i < p.length; i += 2) mctx.lineTo(X(p[i]), Z(p[i + 1])); mctx.stroke(); }
-  mctx.setLineDash([]);
-  mctx.fillStyle = '#b79a82'; mctx.beginPath();
-  for (const b of world.buildings) { if (Math.abs(b.ob[0] - px) > R + 40 || Math.abs(b.ob[1] - pz) > R + 40) continue; b.p.forEach(ring); }
-  mctx.fill('evenodd');
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+  for (const r of world.rails) line(r.p);
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#b79a82'; ctx.beginPath();
+  for (const b of world.buildings) if (vis(b.bb)) b.p.forEach(ring);
+  ctx.fill('evenodd');
+  ctx.restore();
+  if (labels && sc > 0.9) {
+    ctx.font = `600 ${Math.round(W > 1400 ? 22 : 12)}px system-ui`; ctx.textAlign = 'center'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.fillStyle = '#3b2f24';
+    for (const b of named) { if (Math.abs(b.x - cx) > rx || Math.abs(b.z - cz) > rz) continue; ctx.strokeText(b.n, X(b.x), Z(b.z)); ctx.fillText(b.n, X(b.x), Z(b.z)); }
+    ctx.textAlign = 'start';
+  }
   // player arrow
-  mctx.save(); mctx.translate(W / 2, W / 2); mctx.rotate(-player.yaw);
-  mctx.fillStyle = '#d4281c'; mctx.strokeStyle = '#fff'; mctx.lineWidth = 3;
-  mctx.beginPath(); mctx.moveTo(0, -16); mctx.lineTo(11, 12); mctx.lineTo(0, 6); mctx.lineTo(-11, 12); mctx.closePath(); mctx.stroke(); mctx.fill();
-  mctx.restore();
+  const k = labels ? 0.55 * Math.min(devicePixelRatio, 2) : 1;
+  ctx.save(); ctx.translate(X(player.pos.x), Z(player.pos.z)); ctx.rotate(-player.yaw); ctx.scale(k, k);
+  ctx.fillStyle = '#d4281c'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(11, 12); ctx.lineTo(0, 6); ctx.lineTo(-11, 12); ctx.closePath(); ctx.stroke(); ctx.fill();
+  ctx.restore();
+}
+function drawMap() {
+  const W = map.width;
+  paintMap(mctx, W, W, player.pos.x, player.pos.z, W / 340);
   mctx.fillStyle = '#222'; mctx.font = 'bold 22px system-ui'; mctx.fillText('N', W - 28, 28);
+}
+
+/** travel to any point of the world; points inside a building are moved to the nearest street */
+function inRing(p, x, z) {
+  let c = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if ((p[i + 1] > z) !== (p[j + 1] > z) && x < (p[j] - p[i]) * (z - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) c = !c;
+  return c;
+}
+const insideBuilding = (x, z) => world.buildings.some((b) => x >= b.bb[0] && x <= b.bb[2] && z >= b.bb[1] && z <= b.bb[3] && inRing(b.p[0], x, z));
+function travelTo(x, z) {
+  x = Math.max(4, Math.min(meta.sizeX - 4, x)); z = Math.max(4, Math.min(meta.sizeZ - 4, z));
+  if (insideBuilding(x, z)) {
+    let best = null, bd = 1e9;
+    for (const r of world.roads) for (let i = 0; i < r.p.length; i += 2) {
+      const d = Math.hypot(r.p[i] - x, r.p[i + 1] - z);
+      if (d < bd && !insideBuilding(r.p[i], r.p[i + 1])) { bd = d; best = [r.p[i], r.p[i + 1]]; }
+    }
+    if (best) [x, z] = best;
+  }
+  player.teleport(x, z);
+  if (player.fly) player.pos.y += 40;
+}
+
+const big = $('bigmap'), bcv = $('bigcanvas'), bctx = bcv.getContext('2d');
+const view = { x: 0, z: 0, sc: 1, open: false, dirty: false };
+const minScale = () => Math.min(bcv.clientWidth / meta.sizeX, bcv.clientHeight / meta.sizeZ) * 0.5;
+function drawBig() {
+  view.dirty = false;
+  if (!view.open) return;
+  const d = Math.min(devicePixelRatio, 2), W = Math.round(bcv.clientWidth * d), H = Math.round(bcv.clientHeight * d);
+  if (bcv.width !== W || bcv.height !== H) { bcv.width = W; bcv.height = H; }
+  paintMap(bctx, W, H, view.x, view.z, view.sc * d, true);
+}
+const redrawBig = () => { if (view.open && !view.dirty) { view.dirty = true; requestAnimationFrame(drawBig); } };
+const toWorld = (e) => { const r = bcv.getBoundingClientRect(); return [view.x + (e.clientX - r.left - r.width / 2) / view.sc, view.z + (e.clientY - r.top - r.height / 2) / view.sc]; };
+function zoomAt(e, f) {
+  const [wx, wz] = toWorld(e), sc = Math.max(minScale(), Math.min(6, view.sc * f));
+  view.x = wx - (wx - view.x) * view.sc / sc; view.z = wz - (wz - view.z) * view.sc / sc; view.sc = sc;
+  redrawBig();
+}
+function openMap() {
+  if (view.open) return;
+  view.open = true; big.style.display = 'flex';
+  view.sc = Math.min(bcv.clientWidth / meta.sizeX, bcv.clientHeight / meta.sizeZ) * 0.96;
+  view.x = meta.sizeX / 2; view.z = meta.sizeZ / 2;
+  document.exitPointerLock?.();
+  redrawBig();
+}
+function closeMap(relock) {
+  if (!view.open) return;
+  view.open = false; big.style.display = 'none';
+  if (started && relock && !('ontouchstart' in window)) canvas.requestPointerLock?.();
+}
+{
+  const ptr = new Map(); let moved = 0, pinch = 0;
+  bcv.addEventListener('pointerdown', (e) => { bcv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, e); if (ptr.size === 1) moved = 0; pinch = 0; });
+  bcv.addEventListener('pointermove', (e) => {
+    $('bighint').textContent = whereAmI(...toWorld(e)) || 'Click anywhere to travel there';
+    const prev = ptr.get(e.pointerId);
+    if (!prev) return;
+    ptr.set(e.pointerId, e);
+    if (ptr.size === 1) {
+      view.x -= (e.clientX - prev.clientX) / view.sc; view.z -= (e.clientY - prev.clientY) / view.sc;
+      moved += Math.abs(e.clientX - prev.clientX) + Math.abs(e.clientY - prev.clientY);
+    } else {
+      const [a, b] = [...ptr.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (pinch) zoomAt({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 }, d / pinch);
+      pinch = d; moved = 99;
+    }
+    view.x = Math.max(0, Math.min(meta.sizeX, view.x)); view.z = Math.max(0, Math.min(meta.sizeZ, view.z));
+    redrawBig();
+  });
+  const up = (e) => {
+    if (!ptr.delete(e.pointerId)) return;
+    pinch = 0;
+    if (e.type !== 'pointerup' || ptr.size || moved > 6) return;
+    const [x, z] = toWorld(e);
+    if (x < 0 || z < 0 || x > meta.sizeX || z > meta.sizeZ) return;
+    travelTo(x, z);
+    closeMap(true);
+  };
+  bcv.addEventListener('pointerup', up); bcv.addEventListener('pointercancel', up);
+  bcv.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  addEventListener('resize', redrawBig);
+  $('bigclose').onclick = () => closeMap(true);
+  $('mapwrap').onclick = openMap;
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyM') view.open ? closeMap(true) : openMap();
+    if (e.code === 'Escape') closeMap(false);
+  });
 }
 
 // ------------------------------------------------------------------ start / pause overlay
@@ -362,7 +476,7 @@ overlay.addEventListener('click', () => {
   canvas.requestPointerLock?.();
 });
 canvas.addEventListener('click', () => { if (started && !player.locked) canvas.requestPointerLock?.(); });
-player.onLock = (locked) => { if (!locked && started && !('ontouchstart' in window)) { go.textContent = 'Click to continue'; overlay.style.display = 'flex'; } };
+player.onLock = (locked) => { if (!locked && started && !view.open && !('ontouchstart' in window)) { go.textContent = 'Click to continue'; overlay.style.display = 'flex'; } };
 
 // ------------------------------------------------------------------ main loop
 await chunks.ready;
@@ -385,7 +499,7 @@ function frame() {
       if (params.has('auto')) { started = true; overlay.style.display = 'none'; }
     }
   }
-  if (started) player.update(dt); else { player.camera.position.set(player.pos.x, player.pos.y + 1.68, player.pos.z); player.camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ'); if (!params.has('x') && ready) player.yaw += dt * 0.05; }
+  if (started && view.open) { /* paused while the map is open */ } else if (started) player.update(dt); else { player.camera.position.set(player.pos.x, player.pos.y + 1.68, player.pos.z); player.camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ'); if (!params.has('x') && ready) player.yaw += dt * 0.05; }
   if ($('flow').checked && started) { timeOfDay = (timeOfDay + dt / 60) % 24; $('time').value = timeOfDay; }
   updateSky();
 
@@ -401,7 +515,7 @@ function frame() {
   if (slow > 0.2) {
     slow = 0;
     chunks.update(player.pos.x, player.pos.z);
-    drawMap();
+    drawMap(); redrawBig();
     updateLamps(player.pos.x, player.pos.z, uniforms.uNight.value);
     $('place').textContent = whereAmI(player.pos.x, player.pos.z) || ' ';
   }
